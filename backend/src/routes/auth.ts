@@ -14,19 +14,161 @@ import {
 } from '../security';
 
 import { authenticate } from '../middleware/auth';
-
 import { config } from '../config';
 
 const r = Router();
 
 const loginSchema = z.object({
-  username: z.string().min(2).max(80).trim(),
+  username: z.string().trim().min(2).max(80),
   password: z.string().min(1).max(200),
 });
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(12).max(128),
+});
+
+const registerEstateSchema = z.object({
+  estateName: z.string().trim().min(2).max(120),
+  fullName: z.string().trim().min(2).max(120),
+  username: z
+    .string()
+    .trim()
+    .min(3)
+    .max(80)
+    .regex(
+      /^[a-zA-Z0-9._-]+$/,
+      'Username may only contain letters, numbers, dots, underscores and hyphens',
+    ),
+  phone: z.string().trim().min(7).max(20),
+  password: z.string().min(12).max(128),
+});
+
+// Public estate registration.
+// The first user created for the estate is always ADMIN.
+r.post('/register-estate', async (req, res, next) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+
+  try {
+    const p = registerEstateSchema.parse(req.body);
+    const username = p.username.toLowerCase();
+
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    // Serialize registrations using the same username.
+    // This is important because login currently identifies users
+    // globally by username rather than by estate.
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtext($1))',
+      [username],
+    );
+
+    const existingUser = await client.query(
+      `
+        SELECT id
+        FROM users
+        WHERE lower(username) = lower($1)
+        LIMIT 1
+      `,
+      [username],
+    );
+
+    if (existingUser.rowCount) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+
+      return res.status(409).json({
+        error: 'That username is already in use. Please choose another username.',
+      });
+    }
+
+    const estateResult = await client.query(
+      `
+        INSERT INTO estates (
+          name,
+          timezone
+        )
+        VALUES ($1, 'Africa/Lagos')
+        RETURNING id, name
+      `,
+      [p.estateName],
+    );
+
+    const estate = estateResult.rows[0];
+
+    const passwordHash = await hashPassword(p.password);
+
+    const userResult = await client.query(
+      `
+        INSERT INTO users (
+          estate_id,
+          role,
+          full_name,
+          username,
+          phone,
+          password_hash,
+          active,
+          must_change_password
+        )
+        VALUES (
+          $1,
+          'ADMIN',
+          $2,
+          $3,
+          $4,
+          $5,
+          TRUE,
+          FALSE
+        )
+        RETURNING
+          id,
+          full_name,
+          username,
+          role
+      `,
+      [
+        estate.id,
+        p.fullName,
+        username,
+        p.phone,
+        passwordHash,
+      ],
+    );
+
+    await client.query('COMMIT');
+    transactionStarted = false;
+
+    return res.status(201).json({
+      ok: true,
+      message: 'Estate registered successfully. You can now sign in.',
+      estate: {
+        id: estate.id,
+        name: estate.name,
+      },
+      user: {
+        id: userResult.rows[0].id,
+        fullName: userResult.rows[0].full_name,
+        username: userResult.rows[0].username,
+        role: userResult.rows[0].role,
+      },
+    });
+  } catch (error: any) {
+    if (transactionStarted) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+
+    if (error?.code === '23505') {
+      return res.status(409).json({
+        error: 'An account with those details already exists.',
+      });
+    }
+
+    return next(error);
+  } finally {
+    client.release();
+  }
 });
 
 // Login
@@ -56,12 +198,12 @@ r.post('/login', async (req, res, next) => {
       });
     }
 
-    const u = q.rows[0];
+    const user = q.rows[0];
 
     if (
-      !u ||
-      !u.active ||
-      !(await verifyPassword(u.password_hash, p.password))
+      !user ||
+      !user.active ||
+      !(await verifyPassword(user.password_hash, p.password))
     ) {
       return res.status(401).json({
         error: 'Invalid credentials',
@@ -88,30 +230,30 @@ r.post('/login', async (req, res, next) => {
       `,
       [
         sid,
-        u.id,
+        user.id,
         tokenHash(refresh),
         config.REFRESH_TOKEN_DAYS,
       ],
     );
 
     const access = accessToken({
-      sub: u.id,
-      estateId: u.estate_id,
-      role: u.role,
+      sub: user.id,
+      estateId: user.estate_id,
+      role: user.role,
       sid,
     });
 
     return res.json({
       accessToken: access,
       refreshToken: refresh,
-      mustChangePassword: u.must_change_password,
+      mustChangePassword: user.must_change_password,
       user: {
-        id: u.id,
-        role: u.role,
+        id: user.id,
+        role: user.role,
       },
     });
-  } catch (e) {
-    return next(e);
+  } catch (error) {
+    return next(error);
   }
 });
 
@@ -167,8 +309,8 @@ r.get('/me', authenticate, async (req, res, next) => {
     return res.json({
       user: q.rows[0],
     });
-  } catch (e) {
-    return next(e);
+  } catch (error) {
+    return next(error);
   }
 });
 
@@ -192,19 +334,21 @@ r.post('/logout', authenticate, async (req, res, next) => {
       ok: true,
       message: 'You have been signed out.',
     });
-  } catch (e) {
-    return next(e);
+  } catch (error) {
+    return next(error);
   }
 });
 
 // Change password
 r.post('/change-password', authenticate, async (req, res, next) => {
   const client = await pool.connect();
+  let transactionStarted = false;
 
   try {
     const p = changePasswordSchema.parse(req.body);
 
     await client.query('BEGIN');
+    transactionStarted = true;
 
     const q = await client.query(
       `
@@ -229,6 +373,7 @@ r.post('/change-password', authenticate, async (req, res, next) => {
       ))
     ) {
       await client.query('ROLLBACK');
+      transactionStarted = false;
 
       return res.status(400).json({
         error: 'Current password is incorrect',
@@ -254,6 +399,7 @@ r.post('/change-password', authenticate, async (req, res, next) => {
       ],
     );
 
+    // Revoke all existing sessions after password change.
     await client.query(
       `
         UPDATE refresh_sessions
@@ -264,14 +410,18 @@ r.post('/change-password', authenticate, async (req, res, next) => {
     );
 
     await client.query('COMMIT');
+    transactionStarted = false;
 
     return res.json({
       ok: true,
       message: 'Password changed. Please sign in again.',
     });
-  } catch (e) {
-    await client.query('ROLLBACK');
-    return next(e);
+  } catch (error) {
+    if (transactionStarted) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+
+    return next(error);
   } finally {
     client.release();
   }
@@ -302,8 +452,8 @@ r.post('/push-token', authenticate, async (req, res, next) => {
     return res.json({
       ok: true,
     });
-  } catch (e) {
-    return next(e);
+  } catch (error) {
+    return next(error);
   }
 });
 

@@ -50,8 +50,17 @@ app.use((0, pino_http_1.default)());
 app.use('/api/auth/login', (0, express_rate_limit_1.default)({
     windowMs: 15 * 60 * 1000,
     limit: 10,
-    standardHeaders: true,
+    standardHeaders: 'draft-8',
     legacyHeaders: false,
+    message: {
+        error: 'Too many login attempts. Please try again later.',
+    },
+    handler: (_req, res) => {
+        res.status(429).json({
+            error: 'Too many login attempts.',
+            message: 'Please wait before trying to sign in again.',
+        });
+    },
 }));
 app.get('/health', async (_req, res) => {
     try {

@@ -1,6 +1,8 @@
 
 export type UserRole = 'resident' | 'security' | 'admin';
 
+export type ApiUserRole = 'ADMIN' | 'RESIDENT' | 'SECURITY';
+
 export type AppUser = {
   id: string;
   name: string;
@@ -19,7 +21,7 @@ export type LoginResponse = {
   mustChangePassword: boolean;
   user: {
     id: string;
-    role: 'ADMIN' | 'RESIDENT' | 'SECURITY';
+    role: ApiUserRole;
   };
 };
 
@@ -27,7 +29,7 @@ export type AuthMeResponse = {
   user: {
     id: string;
     estateId: string;
-    role: 'ADMIN' | 'RESIDENT' | 'SECURITY';
+    role: ApiUserRole;
     fullName: string;
     username: string;
     phone: string;
@@ -36,6 +38,76 @@ export type AuthMeResponse = {
     houseId: string | null;
     houseNumber: string | null;
   };
+};
+
+export type EstateRegistrationInput = {
+  estateName: string;
+  fullName: string;
+  username: string;
+  phone: string;
+  password: string;
+};
+
+export type EstateRegistrationResponse = {
+  ok: boolean;
+  message: string;
+  estate: {
+    id: string;
+    name: string;
+  };
+  user: {
+    id: string;
+    fullName: string;
+    username: string;
+    role: 'ADMIN';
+  };
+};
+
+export type AdminDashboard = {
+  estateId: string;
+  estateName: string;
+  houses: number;
+  residents: number;
+  securityOfficers: number;
+  visitorsToday: number;
+  currentlyInside: number;
+  pendingApprovals: number;
+  visitorsExitedToday: number;
+};
+
+export type House = {
+  id: string;
+  houseNumber: string;
+  description: string | null;
+  active: boolean;
+};
+
+export type AdminUser = {
+  id: string;
+  role: ApiUserRole;
+  fullName: string;
+  username: string;
+  phone: string;
+  staffId: string | null;
+  active: boolean;
+  mustChangePassword: boolean;
+  houseId: string | null;
+  houseNumber: string | null;
+};
+
+export type CreateHouseInput = {
+  houseNumber: string;
+  description?: string;
+};
+
+export type CreateUserInput = {
+  role: 'RESIDENT' | 'SECURITY';
+  fullName: string;
+  username: string;
+  phone: string;
+  houseId?: string;
+  staffId?: string;
+  temporaryPassword: string;
 };
 
 export type VisitStatus =

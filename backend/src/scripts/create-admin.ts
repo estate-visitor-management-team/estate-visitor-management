@@ -74,7 +74,12 @@ async function main() {
           false
         )
         ON CONFLICT(estate_id, username)
-        DO NOTHING
+        DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        phone = EXCLUDED.phone,
+        password_hash = EXCLUDED.password_hash,
+        active = TRUE,
+        must_change_password = FALSE
       `,
       [
         estateId,

@@ -1,4 +1,6 @@
+
 import React from 'react';
+
 import {
   Pressable,
   StyleSheet,
@@ -10,22 +12,26 @@ import {
 
 import { colors } from '../constants/colors';
 
+type ButtonProps = {
+  title: string;
+  onPress: () => void;
+  kind?: 'primary' | 'secondary' | 'danger';
+};
+
 export function Button({
   title,
   onPress,
   kind = 'primary',
-}: {
-  title: string;
-  onPress: () => void;
-  kind?: 'primary' | 'secondary' | 'danger';
-}) {
+}: ButtonProps) {
   return (
     <Pressable
+      accessibilityRole="button"
       onPress={onPress}
-      style={[
+      style={({ pressed }) => [
         s.button,
         kind === 'secondary' && s.secondary,
         kind === 'danger' && s.danger,
+        pressed && s.buttonPressed,
       ]}
     >
       <Text
@@ -40,6 +46,16 @@ export function Button({
   );
 }
 
+type FieldProps = {
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder?: string;
+  keyboardType?: 'default' | 'phone-pad';
+  secureTextEntry?: boolean;
+  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+};
+
 export function Field({
   label,
   value,
@@ -48,17 +64,9 @@ export function Field({
   keyboardType = 'default',
   secureTextEntry = false,
   autoCapitalize = 'sentences',
-}: {
-  label: string;
-  value: string;
-  onChangeText: (v: string) => void;
-  placeholder?: string;
-  keyboardType?: 'default' | 'phone-pad';
-  secureTextEntry?: boolean;
-  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
-}) {
+}: FieldProps) {
   return (
-    <View style={{ marginBottom: 13 }}>
+    <View style={s.fieldContainer}>
       <Text style={s.label}>
         {label}
       </Text>
@@ -67,6 +75,7 @@ export function Field({
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
+        placeholderTextColor={colors.muted}
         keyboardType={keyboardType}
         secureTextEntry={secureTextEntry}
         autoCapitalize={autoCapitalize}
@@ -76,13 +85,16 @@ export function Field({
     </View>
   );
 }
+
+type CardProps = {
+  children: React.ReactNode;
+  style?: ViewStyle;
+};
+
 export function Card({
   children,
   style,
-}: {
-  children: React.ReactNode;
-  style?: ViewStyle;
-}) {
+}: CardProps) {
   return (
     <View style={[s.card, style]}>
       {children}
@@ -90,15 +102,17 @@ export function Card({
   );
 }
 
+type TitleProps = {
+  children: React.ReactNode;
+  sub?: string;
+};
+
 export function Title({
   children,
   sub,
-}: {
-  children: React.ReactNode;
-  sub?: string;
-}) {
+}: TitleProps) {
   return (
-    <View style={{ marginBottom: 18 }}>
+    <View style={s.titleContainer}>
       <Text style={s.title}>
         {children}
       </Text>
@@ -112,15 +126,17 @@ export function Title({
   );
 }
 
+type StatProps = {
+  label: string;
+  value: number | string;
+};
+
 export function Stat({
   label,
   value,
-}: {
-  label: string;
-  value: number | string;
-}) {
+}: StatProps) {
   return (
-    <Card style={{ flex: 1, minWidth: '44%' }}>
+    <Card style={s.statCard}>
       <Text style={s.stat}>
         {value}
       </Text>
@@ -140,6 +156,10 @@ export const s = StyleSheet.create({
     paddingTop: 56,
   },
 
+  titleContainer: {
+    marginBottom: 18,
+  },
+
   title: {
     fontSize: 25,
     fontWeight: '800',
@@ -157,6 +177,10 @@ export const s = StyleSheet.create({
     marginBottom: 6,
   },
 
+  fieldContainer: {
+    marginBottom: 13,
+  },
+
   input: {
     backgroundColor: '#fff',
     borderWidth: 1,
@@ -164,6 +188,7 @@ export const s = StyleSheet.create({
     borderRadius: 11,
     padding: 13,
     fontSize: 15,
+    color: colors.text,
   },
 
   card: {
@@ -185,6 +210,10 @@ export const s = StyleSheet.create({
     marginTop: 8,
   },
 
+  buttonPressed: {
+    opacity: 0.8,
+  },
+
   buttonText: {
     color: '#fff',
     fontWeight: '800',
@@ -202,6 +231,11 @@ export const s = StyleSheet.create({
 
   danger: {
     backgroundColor: colors.danger,
+  },
+
+  statCard: {
+    flex: 1,
+    minWidth: '44%',
   },
 
   stat: {

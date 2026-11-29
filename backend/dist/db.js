@@ -6,14 +6,15 @@ const config_1 = require("./config");
 exports.pool = new pg_1.Pool({
     connectionString: config_1.config.DATABASE_URL,
     ssl: config_1.config.NODE_ENV === 'production'
-        ? {
-            rejectUnauthorized: true,
-        }
+        ? { rejectUnauthorized: true }
         : undefined,
-    max: 15,
+    max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10000,
 });
-exports.pool.on('error', (e) => {
-    console.error('Unexpected PostgreSQL pool error', e);
+exports.pool.on('connect', () => {
+    console.log('PostgreSQL connection established');
+});
+exports.pool.on('error', (error) => {
+    console.error('Unexpected PostgreSQL pool error:', error);
 });

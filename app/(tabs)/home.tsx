@@ -1,16 +1,94 @@
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
-import { Alert, ScrollView, Text, View } from 'react-native';
+import axios from 'axios';
 
 import { Button, Card, Stat, Title, s } from '../../components/UI';
 import { useApp } from '../../context/AppContext';
 import { Visitor } from '../../types';
+import { api } from '../../services/api';
+import { colors } from '../../constants/colors';
 
-function fmt(v?: string) {
-  return v ? new Date(v).toLocaleString() : '—';
+type AdminDashboard = {
+  houses: number;
+  residents: number;
+  securityOfficers: number;
+  visitorsToday: number;
+  currentlyInside: number;
+  pendingApprovals: number;
+  visitorsExitedToday: number;
+};
+
+const emptyDashboard: AdminDashboard = {
+  houses: 0,
+  residents: 0,
+  securityOfficers: 0,
+  visitorsToday: 0,
+  currentlyInside: 0,
+  pendingApprovals: 0,
+  visitorsExitedToday: 0,
+};
+
+function fmt(value?: string) {
+  return value ? new Date(value).toLocaleString() : '—';
+}
+
+function getErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    return (
+      error.response?.data?.message ||
+      error.response?.data?.error ||
+      error.message ||
+      'Unable to load dashboard.'
+    );
+  }
+
+  return error instanceof Error
+    ? error.message
+    : 'An unexpected error occurred.';
 }
 
 export default function Home() {
   const { user, visitors, updateVisitor } = useApp();
+
+  const [dashboard, setDashboard] =
+    useState<AdminDashboard>(emptyDashboard);
+
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState('');
+
+  const loadAdminDashboard = useCallback(async () => {
+    if (user?.role !== 'admin') return;
+
+    try {
+      setDashboardLoading(true);
+      setDashboardError('');
+
+      const response = await api.get<AdminDashboard>(
+        '/admin/dashboard',
+      );
+
+      setDashboard(response.data);
+    } catch (error) {
+      console.error('Admin dashboard error:', error);
+      setDashboardError(getErrorMessage(error));
+    } finally {
+      setDashboardLoading(false);
+    }
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadAdminDashboard();
+    }
+  }, [user?.role, loadAdminDashboard]);
 
   if (!user) {
     return (
@@ -39,12 +117,12 @@ export default function Home() {
     ['EXITED', 'COMPLETED'].includes(v.status),
   );
 
-  const makeCheckout = (v: Visitor) => {
+  const makeCheckout = (visitor: Visitor) => {
     const token =
       'EV-EXIT-' +
       Math.random().toString(36).slice(2, 8).toUpperCase();
 
-    updateVisitor(v.id, {
+    updateVisitor(visitor.id, {
       status: 'EXIT_REQUESTED',
       exitToken: token,
     });
@@ -68,6 +146,7 @@ export default function Home() {
             : 'Estate Management Dashboard'}
       </Title>
 
+      {/* RESIDENT DASHBOARD */}
       {user.role === 'resident' ? (
         <>
           <View
@@ -78,13 +157,9 @@ export default function Home() {
             }}
           >
             <Stat label="Today's visitors" value={mine.length} />
-
             <Stat label="Expected" value={expected.length} />
-
             <Stat label="Currently visiting" value={inside.length} />
-
             <Stat label="Pending approvals" value={pending.length} />
-
             <Stat label="Completed visits" value={completed.length} />
           </View>
 
@@ -97,43 +172,41 @@ export default function Home() {
             My active visitors
           </Title>
 
-          {mine.map((v) => (
-            <Card key={v.id}>
-              <Text
-                style={{
-                  fontWeight: '800',
-                  fontSize: 16,
-                }}
-              >
-                {v.fullName}
+          {mine.length === 0 ? (
+            <Card>
+              <Text style={{ color: colors.muted }}>
+                You have no visitor records yet.
+              </Text>
+            </Card>
+          ) : null}
+
+          {mine.map((visitor) => (
+            <Card key={visitor.id}>
+              <Text style={{ fontWeight: '800', fontSize: 16 }}>
+                {visitor.fullName}
               </Text>
 
-              <Text
-                style={{
-                  color: '#66736B',
-                  marginTop: 4,
-                }}
-              >
-                {v.purpose} · {v.status.replaceAll('_', ' ')}
+              <Text style={{ color: colors.muted, marginTop: 4 }}>
+                {visitor.purpose} · {visitor.status.replaceAll('_', ' ')}
               </Text>
 
               <Text style={{ marginTop: 5 }}>
-                Entry token: {v.entryToken}
+                Entry token: {visitor.entryToken}
               </Text>
 
-              {v.status === 'INSIDE' ? (
+              {visitor.status === 'INSIDE' ? (
                 <Button
                   title="Request visitor checkout"
-                  onPress={() => makeCheckout(v)}
+                  onPress={() => makeCheckout(visitor)}
                 />
               ) : null}
 
-              {v.status === 'EXITED' ? (
+              {visitor.status === 'EXITED' ? (
                 <Button
                   title="DONE · Acknowledge departure"
                   kind="secondary"
                   onPress={() => {
-                    updateVisitor(v.id, {
+                    updateVisitor(visitor.id, {
                       status: 'COMPLETED',
                       residentAcknowledged: true,
                     });
@@ -150,6 +223,7 @@ export default function Home() {
         </>
       ) : null}
 
+      {/* SECURITY DASHBOARD */}
       {user.role === 'security' ? (
         <>
           <View
@@ -160,9 +234,7 @@ export default function Home() {
             }}
           >
             <Stat label="Today's visitors" value={mine.length} />
-
             <Stat label="Awaiting approval" value={pending.length} />
-
             <Stat label="Currently inside" value={inside.length} />
 
             <Stat
@@ -188,50 +260,94 @@ export default function Home() {
             Currently inside estate
           </Title>
 
-          {inside.map((v) => (
-            <Card key={v.id}>
+          {inside.length === 0 ? (
+            <Card>
+              <Text style={{ color: colors.muted }}>
+                No visitors are currently inside.
+              </Text>
+            </Card>
+          ) : null}
+
+          {inside.map((visitor) => (
+            <Card key={visitor.id}>
               <Text style={{ fontWeight: '800' }}>
-                {v.fullName}
+                {visitor.fullName}
               </Text>
 
               <Text>
-                {v.phone} · House {v.houseNumber}
+                {visitor.phone} · House {visitor.houseNumber}
               </Text>
 
               <Text>
-                Host: {v.residentName} ({v.residentPhone})
+                Host: {visitor.residentName} ({visitor.residentPhone})
               </Text>
 
-              <Text>
-                Entered: {fmt(v.entryAt)}
-              </Text>
+              <Text>Entered: {fmt(visitor.entryAt)}</Text>
             </Card>
           ))}
 
-          <Title>
-            Awaiting resident approval
-          </Title>
+          <Title>Awaiting resident approval</Title>
 
-          {pending.map((v) => (
-            <Card key={v.id}>
+          {pending.length === 0 ? (
+            <Card>
+              <Text style={{ color: colors.muted }}>
+                No pending approvals.
+              </Text>
+            </Card>
+          ) : null}
+
+          {pending.map((visitor) => (
+            <Card key={visitor.id}>
               <Text style={{ fontWeight: '800' }}>
-                {v.fullName}
+                {visitor.fullName}
               </Text>
 
               <Text>
-                {v.phone} · {v.residentName} · {v.houseNumber}
+                {visitor.phone} · {visitor.residentName} ·{' '}
+                {visitor.houseNumber}
               </Text>
 
-              <Text>
-                Approval is pending in this demo prototype.
+              <Text style={{ color: colors.muted, marginTop: 5 }}>
+                Awaiting resident approval.
               </Text>
             </Card>
           ))}
         </>
       ) : null}
 
+      {/* ADMIN DASHBOARD */}
       {user.role === 'admin' ? (
         <>
+          <Title sub="Live figures from your estate database">
+            Estate Overview
+          </Title>
+
+          <Button
+            title={dashboardLoading ? 'Refreshing...' : 'Refresh Dashboard'}
+            onPress={loadAdminDashboard}
+            kind="secondary"
+          />
+
+          {dashboardLoading ? (
+            <ActivityIndicator
+              style={{ marginVertical: 20 }}
+              color={colors.primary}
+            />
+          ) : null}
+
+          {dashboardError ? (
+            <Card>
+              <Text style={{ color: '#B91C1C', lineHeight: 21 }}>
+                {dashboardError}
+              </Text>
+
+              <Text style={{ color: colors.muted, marginTop: 8 }}>
+                Check that the backend is running and your administrator
+                session is valid.
+              </Text>
+            </Card>
+          ) : null}
+
           <View
             style={{
               flexDirection: 'row',
@@ -239,23 +355,27 @@ export default function Home() {
               gap: 10,
             }}
           >
-            <Stat label="Residents" value={24} />
-
-            <Stat label="Houses" value={36} />
-
-            <Stat label="Security officers" value={8} />
-
-            <Stat label="Visitors today" value={mine.length} />
-
-            <Stat label="Currently inside" value={inside.length} />
-
-            <Stat label="Completed visits" value={completed.length} />
-
-            <Stat label="Pending approvals" value={pending.length} />
-
+            <Stat label="Total houses" value={dashboard.houses} />
+            <Stat label="Residents" value={dashboard.residents} />
             <Stat
-              label="Rejected visitors"
-              value={mine.filter((v) => v.status === 'REJECTED').length}
+              label="Security officers"
+              value={dashboard.securityOfficers}
+            />
+            <Stat
+              label="Visitors today"
+              value={dashboard.visitorsToday}
+            />
+            <Stat
+              label="Currently inside"
+              value={dashboard.currentlyInside}
+            />
+            <Stat
+              label="Pending approvals"
+              value={dashboard.pendingApprovals}
+            />
+            <Stat
+              label="Visitors exited today"
+              value={dashboard.visitorsExitedToday}
             />
           </View>
 
@@ -263,28 +383,43 @@ export default function Home() {
             Estate operations
           </Title>
 
+          <Card>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>
+              House / unit management
+            </Text>
+
+            <Text style={{ color: colors.muted, marginTop: 5 }}>
+              Create houses, edit house details, view inactive houses,
+              and manage house availability.
+            </Text>
+
+            <Button
+              title="Manage houses"
+              onPress={() => router.push('/houses')}
+            />
+          </Card>
+
           {[
             'Resident management',
-            'House / unit management',
-            'Security staff and shifts',
+            'Security staff management',
             'Visitor register',
             'Reports and analytics',
             'Audit trail',
             'Estate settings',
-          ].map((x) => (
-            <Card key={x}>
+          ].map((item) => (
+            <Card key={item}>
               <Text style={{ fontWeight: '800' }}>
-                {x}
+                {item}
               </Text>
 
               <Text
                 style={{
-                  color: '#66736B',
+                  color: colors.muted,
                   marginTop: 4,
                 }}
               >
-                Module placeholder — backend administration screen is part
-                of the next implementation stage.
+                This administration module has not yet been connected
+                to its management screen.
               </Text>
             </Card>
           ))}

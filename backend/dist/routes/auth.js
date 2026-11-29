@@ -12,12 +12,126 @@ const auth_1 = require("../middleware/auth");
 const config_1 = require("../config");
 const r = (0, express_1.Router)();
 const loginSchema = zod_1.z.object({
-    username: zod_1.z.string().min(2).max(80).trim(),
+    username: zod_1.z.string().trim().min(2).max(80),
     password: zod_1.z.string().min(1).max(200),
 });
 const changePasswordSchema = zod_1.z.object({
     currentPassword: zod_1.z.string().min(1),
     newPassword: zod_1.z.string().min(12).max(128),
+});
+const registerEstateSchema = zod_1.z.object({
+    estateName: zod_1.z.string().trim().min(2).max(120),
+    fullName: zod_1.z.string().trim().min(2).max(120),
+    username: zod_1.z
+        .string()
+        .trim()
+        .min(3)
+        .max(80)
+        .regex(/^[a-zA-Z0-9._-]+$/, 'Username may only contain letters, numbers, dots, underscores and hyphens'),
+    phone: zod_1.z.string().trim().min(7).max(20),
+    password: zod_1.z.string().min(12).max(128),
+});
+// Public estate registration.
+// The first user created for the estate is always ADMIN.
+r.post('/register-estate', async (req, res, next) => {
+    const client = await db_1.pool.connect();
+    let transactionStarted = false;
+    try {
+        const p = registerEstateSchema.parse(req.body);
+        const username = p.username.toLowerCase();
+        await client.query('BEGIN');
+        transactionStarted = true;
+        // Serialize registrations using the same username.
+        // This is important because login currently identifies users
+        // globally by username rather than by estate.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [username]);
+        const existingUser = await client.query(`
+        SELECT id
+        FROM users
+        WHERE lower(username) = lower($1)
+        LIMIT 1
+      `, [username]);
+        if (existingUser.rowCount) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+            return res.status(409).json({
+                error: 'That username is already in use. Please choose another username.',
+            });
+        }
+        const estateResult = await client.query(`
+        INSERT INTO estates (
+          name,
+          timezone
+        )
+        VALUES ($1, 'Africa/Lagos')
+        RETURNING id, name
+      `, [p.estateName]);
+        const estate = estateResult.rows[0];
+        const passwordHash = await (0, security_1.hashPassword)(p.password);
+        const userResult = await client.query(`
+        INSERT INTO users (
+          estate_id,
+          role,
+          full_name,
+          username,
+          phone,
+          password_hash,
+          active,
+          must_change_password
+        )
+        VALUES (
+          $1,
+          'ADMIN',
+          $2,
+          $3,
+          $4,
+          $5,
+          TRUE,
+          FALSE
+        )
+        RETURNING
+          id,
+          full_name,
+          username,
+          role
+      `, [
+            estate.id,
+            p.fullName,
+            username,
+            p.phone,
+            passwordHash,
+        ]);
+        await client.query('COMMIT');
+        transactionStarted = false;
+        return res.status(201).json({
+            ok: true,
+            message: 'Estate registered successfully. You can now sign in.',
+            estate: {
+                id: estate.id,
+                name: estate.name,
+            },
+            user: {
+                id: userResult.rows[0].id,
+                fullName: userResult.rows[0].full_name,
+                username: userResult.rows[0].username,
+                role: userResult.rows[0].role,
+            },
+        });
+    }
+    catch (error) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK').catch(() => undefined);
+        }
+        if (error?.code === '23505') {
+            return res.status(409).json({
+                error: 'An account with those details already exists.',
+            });
+        }
+        return next(error);
+    }
+    finally {
+        client.release();
+    }
 });
 // Login
 r.post('/login', async (req, res, next) => {
@@ -40,10 +154,10 @@ r.post('/login', async (req, res, next) => {
                 error: 'Username is not unique across estates. Contact your administrator.',
             });
         }
-        const u = q.rows[0];
-        if (!u ||
-            !u.active ||
-            !(await (0, security_1.verifyPassword)(u.password_hash, p.password))) {
+        const user = q.rows[0];
+        if (!user ||
+            !user.active ||
+            !(await (0, security_1.verifyPassword)(user.password_hash, p.password))) {
             return res.status(401).json({
                 error: 'Invalid credentials',
             });
@@ -65,28 +179,28 @@ r.post('/login', async (req, res, next) => {
         )
       `, [
             sid,
-            u.id,
+            user.id,
             (0, security_1.tokenHash)(refresh),
             config_1.config.REFRESH_TOKEN_DAYS,
         ]);
         const access = (0, security_1.accessToken)({
-            sub: u.id,
-            estateId: u.estate_id,
-            role: u.role,
+            sub: user.id,
+            estateId: user.estate_id,
+            role: user.role,
             sid,
         });
         return res.json({
             accessToken: access,
             refreshToken: refresh,
-            mustChangePassword: u.must_change_password,
+            mustChangePassword: user.must_change_password,
             user: {
-                id: u.id,
-                role: u.role,
+                id: user.id,
+                role: user.role,
             },
         });
     }
-    catch (e) {
-        return next(e);
+    catch (error) {
+        return next(error);
     }
 });
 // Current authenticated user
@@ -137,8 +251,8 @@ r.get('/me', auth_1.authenticate, async (req, res, next) => {
             user: q.rows[0],
         });
     }
-    catch (e) {
-        return next(e);
+    catch (error) {
+        return next(error);
     }
 });
 // Logout and revoke current session
@@ -158,16 +272,18 @@ r.post('/logout', auth_1.authenticate, async (req, res, next) => {
             message: 'You have been signed out.',
         });
     }
-    catch (e) {
-        return next(e);
+    catch (error) {
+        return next(error);
     }
 });
 // Change password
 r.post('/change-password', auth_1.authenticate, async (req, res, next) => {
     const client = await db_1.pool.connect();
+    let transactionStarted = false;
     try {
         const p = changePasswordSchema.parse(req.body);
         await client.query('BEGIN');
+        transactionStarted = true;
         const q = await client.query(`
         SELECT password_hash
         FROM users
@@ -182,6 +298,7 @@ r.post('/change-password', auth_1.authenticate, async (req, res, next) => {
         if (!q.rows[0] ||
             !(await (0, security_1.verifyPassword)(q.rows[0].password_hash, p.currentPassword))) {
             await client.query('ROLLBACK');
+            transactionStarted = false;
             return res.status(400).json({
                 error: 'Current password is incorrect',
             });
@@ -200,20 +317,24 @@ r.post('/change-password', auth_1.authenticate, async (req, res, next) => {
             req.auth.sub,
             req.auth.estateId,
         ]);
+        // Revoke all existing sessions after password change.
         await client.query(`
         UPDATE refresh_sessions
         SET revoked_at = COALESCE(revoked_at, NOW())
         WHERE user_id = $1
       `, [req.auth.sub]);
         await client.query('COMMIT');
+        transactionStarted = false;
         return res.json({
             ok: true,
             message: 'Password changed. Please sign in again.',
         });
     }
-    catch (e) {
-        await client.query('ROLLBACK');
-        return next(e);
+    catch (error) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK').catch(() => undefined);
+        }
+        return next(error);
     }
     finally {
         client.release();
@@ -240,8 +361,8 @@ r.post('/push-token', auth_1.authenticate, async (req, res, next) => {
             ok: true,
         });
     }
-    catch (e) {
-        return next(e);
+    catch (error) {
+        return next(error);
     }
 });
 exports.default = r;
