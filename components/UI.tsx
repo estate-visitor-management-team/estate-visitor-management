@@ -16,22 +16,27 @@ type ButtonProps = {
   title: string;
   onPress: () => void;
   kind?: 'primary' | 'secondary' | 'danger';
+  disabled?: boolean;
 };
 
 export function Button({
   title,
   onPress,
   kind = 'primary',
+  disabled = false,
 }: ButtonProps) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
       onPress={onPress}
+      disabled={disabled}
       style={({ pressed }) => [
         s.button,
         kind === 'secondary' && s.secondary,
         kind === 'danger' && s.danger,
-        pressed && s.buttonPressed,
+        pressed && !disabled && s.buttonPressed,
+        disabled && s.buttonDisabled,
       ]}
     >
       <Text
@@ -67,15 +72,13 @@ export function Field({
 }: FieldProps) {
   return (
     <View style={s.fieldContainer}>
-      <Text style={s.label}>
-        {label}
-      </Text>
+      <Text style={s.label}>{label}</Text>
 
       <TextInput
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor={colors.muted}
+        placeholderTextColor={colors.placeholder}
         keyboardType={keyboardType}
         secureTextEntry={secureTextEntry}
         autoCapitalize={autoCapitalize}
@@ -91,15 +94,8 @@ type CardProps = {
   style?: ViewStyle;
 };
 
-export function Card({
-  children,
-  style,
-}: CardProps) {
-  return (
-    <View style={[s.card, style]}>
-      {children}
-    </View>
-  );
+export function Card({ children, style }: CardProps) {
+  return <View style={[s.card, style]}>{children}</View>;
 }
 
 type TitleProps = {
@@ -107,21 +103,12 @@ type TitleProps = {
   sub?: string;
 };
 
-export function Title({
-  children,
-  sub,
-}: TitleProps) {
+export function Title({ children, sub }: TitleProps) {
   return (
     <View style={s.titleContainer}>
-      <Text style={s.title}>
-        {children}
-      </Text>
+      <Text style={s.title}>{children}</Text>
 
-      {sub ? (
-        <Text style={s.sub}>
-          {sub}
-        </Text>
-      ) : null}
+      {sub ? <Text style={s.sub}>{sub}</Text> : null}
     </View>
   );
 }
@@ -131,19 +118,11 @@ type StatProps = {
   value: number | string;
 };
 
-export function Stat({
-  label,
-  value,
-}: StatProps) {
+export function Stat({ label, value }: StatProps) {
   return (
     <Card style={s.statCard}>
-      <Text style={s.stat}>
-        {value}
-      </Text>
-
-      <Text style={s.sub}>
-        {label}
-      </Text>
+      <Text style={s.stat}>{value}</Text>
+      <Text style={s.sub}>{label}</Text>
     </Card>
   );
 }
@@ -169,12 +148,13 @@ export const s = StyleSheet.create({
   sub: {
     color: colors.muted,
     marginTop: 5,
+    lineHeight: 21,
   },
 
   label: {
     fontWeight: '700',
     color: colors.text,
-    marginBottom: 6,
+    marginBottom: 7,
   },
 
   fieldContainer: {
@@ -182,13 +162,14 @@ export const s = StyleSheet.create({
   },
 
   input: {
-    backgroundColor: '#fff',
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 11,
     padding: 13,
     fontSize: 15,
     color: colors.text,
+    minHeight: 48,
   },
 
   card: {
@@ -202,25 +183,31 @@ export const s = StyleSheet.create({
 
   button: {
     backgroundColor: colors.primary,
-    borderRadius: 11,
+    borderRadius: 12,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 13,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
     marginTop: 8,
   },
 
   buttonPressed: {
-    opacity: 0.8,
+    opacity: 0.82,
+  },
+
+  buttonDisabled: {
+    backgroundColor: colors.disabled,
   },
 
   buttonText: {
-    color: '#fff',
+    color: colors.buttonText,
     fontWeight: '800',
+    textAlign: 'center',
   },
 
   secondary: {
-    backgroundColor: '#fff',
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.primary,
   },

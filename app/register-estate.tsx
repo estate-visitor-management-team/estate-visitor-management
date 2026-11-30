@@ -1,3 +1,4 @@
+
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -78,12 +79,14 @@ export default function RegisterEstate() {
     try {
       setLoading(true);
 
+      const normalizedUsername = username.trim().toLowerCase();
+
       await axios.post(
         `${API_BASE_URL}/auth/register-estate`,
         {
           estateName: estateName.trim(),
           fullName: fullName.trim(),
-          username: username.trim().toLowerCase(),
+          username: normalizedUsername,
           phone: phone.trim(),
           password,
         },
@@ -98,7 +101,8 @@ export default function RegisterEstate() {
       router.replace({
         pathname: '/login',
         params: {
-          username: username.trim().toLowerCase(),
+          username: normalizedUsername,
+          role: 'admin',
         },
       });
     } catch (error) {
@@ -198,15 +202,15 @@ export default function RegisterEstate() {
       {errorMessage ? (
         <View
           style={{
-            backgroundColor: '#FEE2E2',
-            borderColor: '#FCA5A5',
+            backgroundColor: colors.dangerLight,
+            borderColor: colors.danger,
             borderWidth: 1,
             borderRadius: 10,
             padding: 12,
             marginBottom: 15,
           }}
         >
-          <Text style={{ color: '#991B1B', lineHeight: 21 }}>
+          <Text style={{ color: colors.danger, lineHeight: 21 }}>
             {errorMessage}
           </Text>
         </View>
@@ -215,6 +219,7 @@ export default function RegisterEstate() {
       <Button
         title={loading ? 'Registering estate...' : 'Register Estate'}
         onPress={handleRegistration}
+        disabled={loading}
       />
 
       {loading ? (

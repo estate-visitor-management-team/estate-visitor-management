@@ -2,7 +2,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -53,6 +52,10 @@ export default function HousesScreen() {
   const [houseNumber, setHouseNumber] = useState('');
   const [description, setDescription] = useState('');
 
+  const [confirmHouse, setConfirmHouse] = useState<House | null>(null);
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [statusError, setStatusError] = useState('');
+
   const loadHouses = useCallback(async () => {
     try {
       setLoading(true);
@@ -95,6 +98,7 @@ export default function HousesScreen() {
 
   const closeForm = () => {
     if (saving) return;
+
     setModalVisible(false);
     setEditingHouse(null);
   };
@@ -104,17 +108,17 @@ export default function HousesScreen() {
     const cleanDescription = description.trim();
 
     if (!cleanHouseNumber) {
-      Alert.alert('House number required', 'Enter a house or unit number.');
+      setError('Enter a house or unit number.');
       return;
     }
 
     if (cleanHouseNumber.length > 80) {
-      Alert.alert('Invalid house number', 'House number cannot exceed 80 characters.');
+      setError('House number cannot exceed 80 characters.');
       return;
     }
 
     if (cleanDescription.length > 500) {
-      Alert.alert('Description too long', 'Description cannot exceed 500 characters.');
+      setError('Description cannot exceed 500 characters.');
       return;
     }
 
@@ -130,70 +134,78 @@ export default function HousesScreen() {
             description: cleanDescription || null,
           },
         );
-
-        Alert.alert('House updated', 'The house details have been updated.');
       } else {
         await api.post('/admin/houses', {
           houseNumber: cleanHouseNumber,
           description: cleanDescription || undefined,
         });
-
-        Alert.alert('House created', 'The new house has been added to your estate.');
       }
 
       setModalVisible(false);
       setEditingHouse(null);
 
       await loadHouses();
+
+      setError(
+        editingHouse
+          ? 'House details updated successfully.'
+          : 'House created successfully.',
+      );
     } catch (err) {
       const message = getErrorMessage(err);
       console.error('Save house error:', err);
-      Alert.alert('Unable to save house', message);
+      setError(message);
     } finally {
       setSaving(false);
     }
   };
 
-  const changeHouseStatus = (house: House) => {
+  const openStatusConfirmation = (house: House) => {
+    setStatusError('');
+    setConfirmHouse(house);
+  };
+
+  const closeStatusConfirmation = () => {
+    if (statusSaving) return;
+
+    setConfirmHouse(null);
+    setStatusError('');
+  };
+
+  const confirmStatusChange = async () => {
+    if (!confirmHouse || statusSaving) return;
+
+    const house = confirmHouse;
     const nextActive = !house.active;
 
-    Alert.alert(
-      nextActive ? 'Activate house?' : 'Deactivate house?',
-      nextActive
-        ? `Make ${house.houseNumber} available again?`
-        : `Deactivate ${house.houseNumber}? This house cannot be deactivated while active residents are assigned to it.`,
-      [
-        {
-          text: 'Cancel',
-          style: 'cancel',
-        },
-        {
-          text: nextActive ? 'Activate' : 'Deactivate',
-          style: nextActive ? 'default' : 'destructive',
-          onPress: async () => {
-            try {
-              setError('');
+    try {
+      setStatusSaving(true);
+      setStatusError('');
 
-              await api.patch(
-                `/admin/houses/${house.id}/status`,
-                { active: nextActive },
-              );
+      await api.patch(
+        `/admin/houses/${house.id}/status`,
+        { active: nextActive },
+      );
 
-              await loadHouses();
+      setConfirmHouse(null);
 
-              Alert.alert(
-                'Status updated',
-                `${house.houseNumber} is now ${nextActive ? 'active' : 'inactive'}.`,
-              );
-            } catch (err) {
-              const message = getErrorMessage(err);
-              console.error('House status error:', err);
-              Alert.alert('Unable to change house status', message);
-            }
-          },
-        },
-      ],
-    );
+      await loadHouses();
+
+      setError(
+        `${house.houseNumber} has been ${
+          nextActive ? 'activated' : 'deactivated'
+        } successfully.`,
+      );
+    } catch (err) {
+      const message = getErrorMessage(err);
+
+      console.error('House status error:', err);
+
+      // Keep the confirmation open and display the actual server error.
+      setStatusError(message);
+    } finally {
+      setStatusSaving(false);
+    }
   };
 
   const activeHouses = houses.filter((house) => house.active);
@@ -251,25 +263,27 @@ export default function HousesScreen() {
           </Card>
         </View>
 
+        {error ? (
+          <Card>
+            <Text
+              style={{
+                color: error.toLowerCase().includes('successfully')
+                  ? '#15803D'
+                  : '#B91C1C',
+                lineHeight: 22,
+              }}
+            >
+              {error}
+            </Text>
+          </Card>
+        ) : null}
+
         {loading ? (
           <ActivityIndicator
             size="large"
             color={colors.primary}
             style={{ marginVertical: 25 }}
           />
-        ) : null}
-
-        {error ? (
-          <Card>
-            <Text style={{ color: '#B91C1C', lineHeight: 22 }}>
-              {error}
-            </Text>
-            <Button
-              title="Try again"
-              kind="secondary"
-              onPress={loadHouses}
-            />
-          </Card>
         ) : null}
 
         {!loading && !error && houses.length === 0 ? (
@@ -303,12 +317,7 @@ export default function HousesScreen() {
                     {house.houseNumber}
                   </Text>
 
-                  <Text
-                    style={{
-                      color: '#15803D',
-                      fontWeight: '700',
-                    }}
-                  >
+                  <Text style={{ color: '#15803D', fontWeight: '700' }}>
                     ACTIVE
                   </Text>
                 </View>
@@ -326,7 +335,7 @@ export default function HousesScreen() {
                 <Button
                   title="Deactivate house"
                   kind="secondary"
-                  onPress={() => changeHouseStatus(house)}
+                  onPress={() => openStatusConfirmation(house)}
                 />
               </Card>
             ))}
@@ -353,12 +362,7 @@ export default function HousesScreen() {
                     {house.houseNumber}
                   </Text>
 
-                  <Text
-                    style={{
-                      color: '#B91C1C',
-                      fontWeight: '700',
-                    }}
-                  >
+                  <Text style={{ color: '#B91C1C', fontWeight: '700' }}>
                     INACTIVE
                   </Text>
                 </View>
@@ -375,7 +379,7 @@ export default function HousesScreen() {
 
                 <Button
                   title="Activate house"
-                  onPress={() => changeHouseStatus(house)}
+                  onPress={() => openStatusConfirmation(house)}
                 />
               </Card>
             ))}
@@ -389,6 +393,7 @@ export default function HousesScreen() {
         />
       </ScrollView>
 
+      {/* CREATE / EDIT HOUSE MODAL */}
       <Modal
         visible={modalVisible}
         animationType="slide"
@@ -488,6 +493,75 @@ export default function HousesScreen() {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* CROSS-PLATFORM STATUS CONFIRMATION MODAL */}
+      <Modal
+        visible={confirmHouse !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={closeStatusConfirmation}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: 'center',
+            backgroundColor: 'rgba(0,0,0,0.5)',
+            padding: 20,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: colors.background,
+              borderRadius: 16,
+              padding: 22,
+            }}
+          >
+            <Text style={{ fontSize: 21, fontWeight: '800', marginBottom: 10 }}>
+              {confirmHouse?.active ? 'Deactivate house?' : 'Activate house?'}
+            </Text>
+
+            <Text style={{ color: colors.muted, lineHeight: 22 }}>
+              {confirmHouse?.active
+                ? `Are you sure you want to deactivate ${confirmHouse.houseNumber}? It will no longer be available for new resident assignments. Houses with active residents assigned cannot be deactivated.`
+                : `Are you sure you want to activate ${confirmHouse?.houseNumber}? It will become available for resident assignments again.`}
+            </Text>
+
+            {statusError ? (
+              <View
+                style={{
+                  backgroundColor: '#FEE2E2',
+                  padding: 12,
+                  borderRadius: 9,
+                  marginTop: 15,
+                }}
+              >
+                <Text style={{ color: '#991B1B', lineHeight: 21 }}>
+                  {statusError}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={{ marginTop: 18 }}>
+              <Button
+                title={
+                  statusSaving
+                    ? 'Updating...'
+                    : confirmHouse?.active
+                      ? 'Confirm deactivation'
+                      : 'Confirm activation'
+                }
+                onPress={confirmStatusChange}
+              />
+
+              <Button
+                title="Cancel"
+                kind="secondary"
+                onPress={closeStatusConfirmation}
+              />
+            </View>
+          </View>
+        </View>
       </Modal>
     </View>
   );

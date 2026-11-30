@@ -1,3 +1,4 @@
+
 import { useEffect } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
@@ -55,6 +56,7 @@ export default function Index() {
           style={{
             fontSize: 22,
             fontWeight: '900',
+            color: colors.text,
             marginBottom: 10,
           }}
         >
@@ -82,7 +84,7 @@ export default function Index() {
         <Button
           title="Sign In"
           kind="secondary"
-          onPress={() => router.push('/login')}
+          onPress={() => router.push('/sign-in')}
         />
       </Card>
 

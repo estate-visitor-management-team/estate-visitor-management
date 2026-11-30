@@ -23,7 +23,7 @@ async function houseFor(residentId, estateId) {
         ON h.id = rh.house_id
       WHERE rh.resident_id = $1
         AND h.estate_id = $2
-        AND h.active = true
+        AND h.active = TRUE
       ORDER BY rh.is_primary DESC
       LIMIT 1
     `, [
@@ -32,15 +32,24 @@ async function houseFor(residentId, estateId) {
     ]);
     return q.rows[0];
 }
+// --------------------------------------------------
+// REGISTER VISITOR
+// --------------------------------------------------
 r.post('/', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
     try {
         const p = zod_1.z.object({
-            fullName: zod_1.z.string().min(2),
-            phone: zod_1.z.string().min(7),
-            purpose: zod_1.z.string().min(2),
+            fullName: zod_1.z.string().trim().min(2).max(120),
+            phone: zod_1.z.string().trim().min(7).max(20),
+            purpose: zod_1.z.string().trim().min(2).max(300),
             expectedAt: zod_1.z.string().datetime(),
             additionalInfo: zod_1.z.string().max(500).optional(),
         }).parse(req.body);
+        const expectedAt = new Date(p.expectedAt);
+        if (Number.isNaN(expectedAt.getTime())) {
+            return res.status(400).json({
+                error: 'Invalid expected arrival date.',
+            });
+        }
         const h = await houseFor(req.auth.sub, req.auth.estateId);
         if (!h) {
             return res.status(400).json({
@@ -83,7 +92,7 @@ r.post('/', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
                 p.fullName,
                 p.phone,
                 p.purpose,
-                p.expectedAt,
+                expectedAt,
                 p.additionalInfo || null,
             ]);
             await c.query(`
@@ -101,43 +110,70 @@ r.post('/', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
             ]);
             await c.query('COMMIT');
             await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'VISITOR_PREREGISTERED', q.rows[0].id);
-            res.status(201).json({
+            return res.status(201).json({
                 visitorId: q.rows[0].id,
                 entryToken: token,
                 expiresAt: expires,
                 qrDataUrl: await qrcode_1.default.toDataURL(token),
             });
         }
-        catch (e) {
-            await c.query('ROLLBACK');
-            throw e;
+        catch (error) {
+            await c.query('ROLLBACK').catch(() => undefined);
+            throw error;
         }
         finally {
             c.release();
         }
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// RESIDENT VISITOR LIST
+// --------------------------------------------------
 r.get('/mine', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
     try {
         const q = await db_1.pool.query(`
         SELECT
-          v.*,
-          h.house_number
+          v.id,
+          v.estate_id AS "estateId",
+          v.full_name AS "fullName",
+          v.phone,
+          v.purpose,
+          v.expected_at AS "expectedAt",
+          v.additional_info AS "additionalInfo",
+          v.status,
+          v.created_at AS "createdAt",
+          v.entry_at AS "entryAt",
+          v.exit_at AS "exitAt",
+          v.resident_acknowledged_at AS "residentAcknowledgedAt",
+          h.house_number AS "houseNumber",
+          u.full_name AS "residentName",
+          u.phone AS "residentPhone"
         FROM visitors v
         JOIN houses h
           ON h.id = v.house_id
+         AND h.estate_id = v.estate_id
+        JOIN users u
+          ON u.id = v.resident_id
+         AND u.estate_id = v.estate_id
         WHERE v.resident_id = $1
+          AND v.estate_id = $2
         ORDER BY v.created_at DESC
-      `, [req.auth.sub]);
-        res.json(q.rows);
+      `, [
+            req.auth.sub,
+            req.auth.estateId,
+        ]);
+        return res.json(q.rows);
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// RESIDENT APPROVAL / REJECTION
+// --------------------------------------------------
 r.post('/:id/decision', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
     try {
         const p = zod_1.z.object({
@@ -151,12 +187,14 @@ r.post('/:id/decision', (0, auth_1.allow)('RESIDENT'), async (req, res, next) =>
           SET status = $1
           WHERE id = $2
             AND resident_id = $3
+            AND estate_id = $4
             AND status = 'AWAITING_APPROVAL'
-          RETURNING id, estate_id
+          RETURNING id
         `, [
                 p.decision === 'ACCEPTED' ? 'APPROVED' : 'REJECTED',
                 req.params.id,
                 req.auth.sub,
+                req.auth.estateId,
             ]);
             if (!q.rowCount) {
                 await c.query('ROLLBACK');
@@ -179,23 +217,26 @@ r.post('/:id/decision', (0, auth_1.allow)('RESIDENT'), async (req, res, next) =>
             ]);
             await c.query('COMMIT');
             await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'ENTRY_' + p.decision, req.params.id);
-            res.json({
+            return res.json({
                 ok: true,
-                status: p.decision,
+                status: p.decision === 'ACCEPTED' ? 'APPROVED' : 'REJECTED',
             });
         }
-        catch (e) {
-            await c.query('ROLLBACK');
-            throw e;
+        catch (error) {
+            await c.query('ROLLBACK').catch(() => undefined);
+            throw error;
         }
         finally {
             c.release();
         }
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// RESIDENT REQUESTS VISITOR CHECKOUT
+// --------------------------------------------------
 r.post('/:id/checkout', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
     try {
         const token = (0, security_1.opaqueToken)();
@@ -207,11 +248,13 @@ r.post('/:id/checkout', (0, auth_1.allow)('RESIDENT'), async (req, res, next) =>
           SET status = 'EXIT_REQUESTED'
           WHERE id = $1
             AND resident_id = $2
+            AND estate_id = $3
             AND status = 'INSIDE'
           RETURNING id
         `, [
                 req.params.id,
                 req.auth.sub,
+                req.auth.estateId,
             ]);
             if (!q.rowCount) {
                 await c.query('ROLLBACK');
@@ -238,22 +281,26 @@ r.post('/:id/checkout', (0, auth_1.allow)('RESIDENT'), async (req, res, next) =>
             ]);
             await c.query('COMMIT');
             await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'EXIT_REQUESTED', req.params.id);
-            res.json({
+            return res.json({
                 exitToken: token,
+                expiresInSeconds: 7200,
             });
         }
-        catch (e) {
-            await c.query('ROLLBACK');
-            throw e;
+        catch (error) {
+            await c.query('ROLLBACK').catch(() => undefined);
+            throw error;
         }
         finally {
             c.release();
         }
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// RESIDENT ACKNOWLEDGES VISITOR DEPARTURE
+// --------------------------------------------------
 r.post('/:id/acknowledge', (0, auth_1.allow)('RESIDENT'), async (req, res, next) => {
     try {
         const q = await db_1.pool.query(`
@@ -261,49 +308,151 @@ r.post('/:id/acknowledge', (0, auth_1.allow)('RESIDENT'), async (req, res, next)
         SET resident_acknowledged_at = now()
         WHERE id = $1
           AND resident_id = $2
+          AND estate_id = $3
           AND status = 'EXITED'
+          AND resident_acknowledged_at IS NULL
         RETURNING id
       `, [
             req.params.id,
             req.auth.sub,
+            req.auth.estateId,
         ]);
         if (!q.rowCount) {
             return res.status(409).json({
-                error: 'Visit is not ready to acknowledge',
+                error: 'Visit is not ready to acknowledge or has already been acknowledged.',
             });
         }
         await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'EXIT_ACKNOWLEDGED', req.params.id);
-        res.json({
+        return res.json({
             ok: true,
         });
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// SECURITY DASHBOARD
+// --------------------------------------------------
+r.get('/gate/dashboard', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
+    try {
+        const estateId = req.auth.estateId;
+        const [stats, inside, pending] = await Promise.all([
+            db_1.pool.query(`
+          SELECT
+            (
+              SELECT COUNT(*)::int
+              FROM visitors v
+              JOIN estates e
+                ON e.id = v.estate_id
+              WHERE v.estate_id = $1
+                AND (v.created_at AT TIME ZONE e.timezone)::date =
+                    (now() AT TIME ZONE e.timezone)::date
+            ) AS "visitorsToday",
+
+            (
+              SELECT COUNT(*)::int
+              FROM visitors
+              WHERE estate_id = $1
+                AND status = 'INSIDE'
+            ) AS "currentlyInside",
+
+            (
+              SELECT COUNT(*)::int
+              FROM visitors
+              WHERE estate_id = $1
+                AND status = 'AWAITING_APPROVAL'
+            ) AS "pendingApprovals",
+
+            (
+              SELECT COUNT(*)::int
+              FROM visitors
+              WHERE estate_id = $1
+                AND status = 'EXIT_REQUESTED'
+            ) AS "exitRequests"
+        `, [estateId]),
+            db_1.pool.query(`
+          SELECT
+            v.id,
+            v.full_name AS "fullName",
+            v.phone,
+            v.purpose,
+            v.entry_at AS "entryAt",
+            u.full_name AS "residentName",
+            u.phone AS "residentPhone",
+            h.house_number AS "houseNumber"
+          FROM visitors v
+          JOIN users u
+            ON u.id = v.resident_id
+           AND u.estate_id = v.estate_id
+          JOIN houses h
+            ON h.id = v.house_id
+           AND h.estate_id = v.estate_id
+          WHERE v.estate_id = $1
+            AND v.status = 'INSIDE'
+          ORDER BY v.entry_at ASC NULLS LAST
+        `, [estateId]),
+            db_1.pool.query(`
+          SELECT
+            v.id,
+            v.full_name AS "fullName",
+            v.phone,
+            v.purpose,
+            v.expected_at AS "expectedAt",
+            v.created_at AS "requestedAt",
+            u.full_name AS "residentName",
+            u.phone AS "residentPhone",
+            h.house_number AS "houseNumber"
+          FROM visitors v
+          JOIN users u
+            ON u.id = v.resident_id
+           AND u.estate_id = v.estate_id
+          JOIN houses h
+            ON h.id = v.house_id
+           AND h.estate_id = v.estate_id
+          WHERE v.estate_id = $1
+            AND v.status = 'AWAITING_APPROVAL'
+          ORDER BY v.created_at ASC
+        `, [estateId]),
+        ]);
+        return res.json({
+            ...stats.rows[0],
+            inside: inside.rows,
+            pending: pending.rows,
+        });
+    }
+    catch (error) {
+        return next(error);
+    }
+});
+// --------------------------------------------------
+// SECURITY: LOOK UP ENTRY PASS
+// --------------------------------------------------
 r.post('/gate/entry/lookup', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
     try {
         const p = zod_1.z.object({
-            token: zod_1.z.string().min(20),
+            token: zod_1.z.string().min(20).max(500),
         }).parse(req.body);
         const q = await db_1.pool.query(`
         SELECT
           v.id,
-          v.full_name,
+          v.full_name AS "fullName",
           v.phone,
           v.purpose,
-          v.expected_at,
+          v.expected_at AS "expectedAt",
           v.status,
-          u.full_name resident_name,
-          u.phone resident_phone,
-          h.house_number
+          u.full_name AS "residentName",
+          u.phone AS "residentPhone",
+          h.house_number AS "houseNumber"
         FROM access_tokens t
         JOIN visitors v
           ON v.id = t.visitor_id
         JOIN users u
           ON u.id = v.resident_id
+         AND u.estate_id = v.estate_id
         JOIN houses h
           ON h.id = v.house_id
+         AND h.estate_id = v.estate_id
         WHERE t.token_hash = $1
           AND t.token_type = 'ENTRY'
           AND t.used_at IS NULL
@@ -318,15 +467,22 @@ r.post('/gate/entry/lookup', (0, auth_1.allow)('SECURITY'), async (req, res, nex
                 error: 'Invalid, expired or already-used entry pass',
             });
         }
-        res.json(q.rows[0]);
+        return res.json(q.rows[0]);
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// SECURITY: REQUEST RESIDENT PERMISSION
+// --------------------------------------------------
 r.post('/gate/:id/request-permission', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
+    const client = await db_1.pool.connect();
+    let transactionStarted = false;
     try {
-        const q = await db_1.pool.query(`
+        await client.query('BEGIN');
+        transactionStarted = true;
+        const q = await client.query(`
           UPDATE visitors
           SET status = 'AWAITING_APPROVAL'
           WHERE id = $1
@@ -338,11 +494,13 @@ r.post('/gate/:id/request-permission', (0, auth_1.allow)('SECURITY'), async (req
             req.auth.estateId,
         ]);
         if (!q.rowCount) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
             return res.status(409).json({
                 error: 'Visitor is not in EXPECTED state',
             });
         }
-        await db_1.pool.query(`
+        await client.query(`
           INSERT INTO approval_requests (
             visitor_id,
             requested_by_guard_id
@@ -352,109 +510,138 @@ r.post('/gate/:id/request-permission', (0, auth_1.allow)('SECURITY'), async (req
             req.params.id,
             req.auth.sub,
         ]);
+        await client.query('COMMIT');
+        transactionStarted = false;
         await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'ENTRY_PERMISSION_REQUESTED', req.params.id);
-        await (0, notify_1.notifyUser)(q.rows[0].resident_id, 'Visitor at estate gate', 'A visitor is requesting entry.', {
-            visitorId: req.params.id,
-        });
+        // Notification is sent after the database transaction commits.
+        // A notification failure must not undo the recorded approval request.
+        try {
+            await (0, notify_1.notifyUser)(q.rows[0].resident_id, 'Visitor at estate gate', 'A visitor is requesting entry.', {
+                visitorId: req.params.id,
+            });
+        }
+        catch (notificationError) {
+            console.error('Visitor approval notification failed:', notificationError);
+        }
         req.app
             .get('io')
             .to(req.auth.estateId)
             .emit('visitor:approval-requested', {
             visitorId: req.params.id,
         });
-        res.json({
+        return res.json({
             ok: true,
             status: 'AWAITING_APPROVAL',
         });
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK').catch(() => undefined);
+        }
+        return next(error);
+    }
+    finally {
+        client.release();
     }
 });
+// --------------------------------------------------
+// SECURITY: CONFIRM ENTRY AFTER RESIDENT APPROVAL
+// --------------------------------------------------
 r.post('/gate/:id/confirm-entry', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
+    const client = await db_1.pool.connect();
+    let transactionStarted = false;
     try {
-        const c = await db_1.pool.connect();
+        await client.query('BEGIN');
+        transactionStarted = true;
+        const q = await client.query(`
+          UPDATE visitors
+          SET
+            status = 'INSIDE',
+            entry_at = now(),
+            entry_guard_id = $1
+          WHERE id = $2
+            AND estate_id = $3
+            AND status = 'APPROVED'
+          RETURNING resident_id
+        `, [
+            req.auth.sub,
+            req.params.id,
+            req.auth.estateId,
+        ]);
+        if (!q.rowCount) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+            return res.status(409).json({
+                error: 'Resident approval is required',
+            });
+        }
+        await client.query(`
+          UPDATE access_tokens
+          SET used_at = now()
+          WHERE visitor_id = $1
+            AND token_type = 'ENTRY'
+            AND used_at IS NULL
+        `, [req.params.id]);
+        await client.query('COMMIT');
+        transactionStarted = false;
+        await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'ENTRY_CONFIRMED', req.params.id);
         try {
-            await c.query('BEGIN');
-            const q = await c.query(`
-            UPDATE visitors
-            SET
-              status = 'INSIDE',
-              entry_at = now(),
-              entry_guard_id = $1
-            WHERE id = $2
-              AND estate_id = $3
-              AND status = 'APPROVED'
-            RETURNING resident_id
-          `, [
-                req.auth.sub,
-                req.params.id,
-                req.auth.estateId,
-            ]);
-            if (!q.rowCount) {
-                await c.query('ROLLBACK');
-                return res.status(409).json({
-                    error: 'Resident approval is required',
-                });
-            }
-            await c.query(`
-            UPDATE access_tokens
-            SET used_at = now()
-            WHERE visitor_id = $1
-              AND token_type = 'ENTRY'
-              AND used_at IS NULL
-          `, [req.params.id]);
-            await c.query('COMMIT');
-            await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'ENTRY_CONFIRMED', req.params.id);
             await (0, notify_1.notifyUser)(q.rows[0].resident_id, 'Visitor entered', 'Your visitor has entered the estate.', {
                 visitorId: req.params.id,
             });
-            req.app
-                .get('io')
-                .to(req.auth.estateId)
-                .emit('visitor:entered', {
-                visitorId: req.params.id,
-            });
-            res.json({
-                ok: true,
-                status: 'INSIDE',
-            });
         }
-        catch (e) {
-            await c.query('ROLLBACK');
-            throw e;
+        catch (notificationError) {
+            console.error('Visitor entry notification failed:', notificationError);
         }
-        finally {
-            c.release();
-        }
+        req.app
+            .get('io')
+            .to(req.auth.estateId)
+            .emit('visitor:entered', {
+            visitorId: req.params.id,
+        });
+        return res.json({
+            ok: true,
+            status: 'INSIDE',
+        });
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        if (transactionStarted) {
+            await client.query('ROLLBACK').catch(() => undefined);
+        }
+        return next(error);
+    }
+    finally {
+        client.release();
     }
 });
+// --------------------------------------------------
+// SECURITY: LOOK UP EXIT PASS
+// --------------------------------------------------
 r.post('/gate/exit/lookup', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
     try {
         const p = zod_1.z.object({
-            token: zod_1.z.string().min(20),
+            token: zod_1.z.string().min(20).max(500),
         }).parse(req.body);
         const q = await db_1.pool.query(`
         SELECT
           v.id,
-          v.full_name,
+          v.full_name AS "fullName",
           v.phone,
           v.purpose,
-          v.entry_at,
+          v.entry_at AS "entryAt",
           v.status,
-          u.full_name resident_name,
-          u.phone resident_phone,
-          h.house_number
+          u.full_name AS "residentName",
+          u.phone AS "residentPhone",
+          h.house_number AS "houseNumber"
         FROM access_tokens t
         JOIN visitors v
           ON v.id = t.visitor_id
         JOIN users u
           ON u.id = v.resident_id
+         AND u.estate_id = v.estate_id
         JOIN houses h
           ON h.id = v.house_id
+         AND h.estate_id = v.estate_id
         WHERE t.token_hash = $1
           AND t.token_type = 'EXIT'
           AND t.used_at IS NULL
@@ -470,22 +657,27 @@ r.post('/gate/exit/lookup', (0, auth_1.allow)('SECURITY'), async (req, res, next
                 error: 'Invalid, expired or already-used exit pass',
             });
         }
-        res.json(q.rows[0]);
+        return res.json(q.rows[0]);
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// SECURITY: CONFIRM EXIT
+// --------------------------------------------------
 r.post('/gate/:id/confirm-exit', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
     try {
         const p = zod_1.z.object({
             residentPhoneCalled: zod_1.z.literal(true),
-            callOutcome: zod_1.z.string().min(2).max(200),
+            callOutcome: zod_1.z.string().trim().min(2).max(200),
         }).parse(req.body);
-        const c = await db_1.pool.connect();
+        const client = await db_1.pool.connect();
+        let transactionStarted = false;
         try {
-            await c.query('BEGIN');
-            const q = await c.query(`
+            await client.query('BEGIN');
+            transactionStarted = true;
+            const q = await client.query(`
             UPDATE visitors
             SET
               status = 'EXITED',
@@ -501,19 +693,20 @@ r.post('/gate/:id/confirm-exit', (0, auth_1.allow)('SECURITY'), async (req, res,
                 req.auth.estateId,
             ]);
             if (!q.rowCount) {
-                await c.query('ROLLBACK');
+                await client.query('ROLLBACK');
+                transactionStarted = false;
                 return res.status(409).json({
                     error: 'Visit is not awaiting exit verification',
                 });
             }
-            await c.query(`
+            await client.query(`
             UPDATE access_tokens
             SET used_at = now()
             WHERE visitor_id = $1
               AND token_type = 'EXIT'
               AND used_at IS NULL
           `, [req.params.id]);
-            await c.query(`
+            await client.query(`
             INSERT INTO exit_verifications (
               visitor_id,
               guard_id,
@@ -521,66 +714,80 @@ r.post('/gate/:id/confirm-exit', (0, auth_1.allow)('SECURITY'), async (req, res,
               confirmed_at,
               notes
             )
-            VALUES ($1, $2, true, now(), $3)
+            VALUES ($1, $2, TRUE, now(), $3)
           `, [
                 req.params.id,
                 req.auth.sub,
                 p.callOutcome,
             ]);
-            await c.query('COMMIT');
+            await client.query('COMMIT');
+            transactionStarted = false;
             await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'EXIT_CONFIRMED', req.params.id, {
                 callOutcome: p.callOutcome,
             });
-            await (0, notify_1.notifyUser)(q.rows[0].resident_id, 'Visitor exited', 'Your visitor has successfully exited the estate.', {
-                visitorId: req.params.id,
-            });
+            try {
+                await (0, notify_1.notifyUser)(q.rows[0].resident_id, 'Visitor exited', 'Your visitor has successfully exited the estate.', {
+                    visitorId: req.params.id,
+                });
+            }
+            catch (notificationError) {
+                console.error('Visitor exit notification failed:', notificationError);
+            }
             req.app
                 .get('io')
                 .to(req.auth.estateId)
                 .emit('visitor:exited', {
                 visitorId: req.params.id,
             });
-            res.json({
+            return res.json({
                 ok: true,
                 status: 'EXITED',
             });
         }
-        catch (e) {
-            await c.query('ROLLBACK');
-            throw e;
+        catch (error) {
+            if (transactionStarted) {
+                await client.query('ROLLBACK').catch(() => undefined);
+            }
+            throw error;
         }
         finally {
-            c.release();
+            client.release();
         }
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
+// --------------------------------------------------
+// SECURITY: CURRENTLY INSIDE
+// --------------------------------------------------
 r.get('/gate/inside', (0, auth_1.allow)('SECURITY'), async (req, res, next) => {
     try {
         const q = await db_1.pool.query(`
         SELECT
           v.id,
-          v.full_name,
+          v.full_name AS "fullName",
           v.phone,
           v.purpose,
-          v.entry_at,
-          u.full_name resident_name,
-          h.house_number
+          v.entry_at AS "entryAt",
+          u.full_name AS "residentName",
+          u.phone AS "residentPhone",
+          h.house_number AS "houseNumber"
         FROM visitors v
         JOIN users u
           ON u.id = v.resident_id
+         AND u.estate_id = v.estate_id
         JOIN houses h
           ON h.id = v.house_id
+         AND h.estate_id = v.estate_id
         WHERE v.estate_id = $1
           AND v.status = 'INSIDE'
-        ORDER BY v.entry_at
+        ORDER BY v.entry_at ASC NULLS LAST
       `, [req.auth.estateId]);
-        res.json(q.rows);
+        return res.json(q.rows);
     }
-    catch (e) {
-        next(e);
+    catch (error) {
+        return next(error);
     }
 });
 exports.default = r;

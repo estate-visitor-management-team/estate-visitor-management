@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
+const node_crypto_1 = require("node:crypto");
 const zod_1 = require("zod");
 const db_1 = require("../db");
 const auth_1 = require("../middleware/auth");
@@ -8,6 +9,14 @@ const security_1 = require("../security");
 const audit_1 = require("../services/audit");
 const r = (0, express_1.Router)();
 r.use(auth_1.authenticate, (0, auth_1.allow)('ADMIN'));
+// --------------------------------------------------
+// TEMPORARY PASSWORD GENERATION
+// --------------------------------------------------
+function generateTemporaryPassword() {
+    // 24 random bytes provide a strong, URL-safe temporary password.
+    // The plaintext is returned only in the account-creation response.
+    return (0, node_crypto_1.randomBytes)(24).toString('base64url');
+}
 // --------------------------------------------------
 // VALIDATION SCHEMAS
 // --------------------------------------------------
@@ -22,8 +31,22 @@ const createUserSchema = zod_1.z.object({
         .regex(/^[a-zA-Z0-9._-]+$/),
     phone: zod_1.z.string().trim().min(7).max(20),
     houseId: zod_1.z.string().uuid().optional(),
-    staffId: zod_1.z.string().trim().max(80).optional(),
-    temporaryPassword: zod_1.z.string().min(12).max(128),
+    staffId: zod_1.z.string().trim().min(2).max(80).optional(),
+}).superRefine((data, ctx) => {
+    if (data.role === 'SECURITY' && !data.staffId?.trim()) {
+        ctx.addIssue({
+            code: zod_1.z.ZodIssueCode.custom,
+            path: ['staffId'],
+            message: 'A staff ID is required for every security officer.',
+        });
+    }
+    if (data.role === 'RESIDENT' && data.staffId?.trim()) {
+        ctx.addIssue({
+            code: zod_1.z.ZodIssueCode.custom,
+            path: ['staffId'],
+            message: 'Residents cannot be assigned security staff IDs.',
+        });
+    }
 });
 const createHouseSchema = zod_1.z.object({
     houseNumber: zod_1.z.string().trim().min(1).max(80),
@@ -160,9 +183,6 @@ r.post('/houses', async (req, res, next) => {
 });
 // --------------------------------------------------
 // LIST HOUSES
-//
-// Default: active houses only.
-// ?includeInactive=true: all houses for administration.
 // --------------------------------------------------
 r.get('/houses', async (req, res, next) => {
     try {
@@ -241,8 +261,6 @@ r.patch('/houses/:id', async (req, res, next) => {
 });
 // --------------------------------------------------
 // ACTIVATE / DEACTIVATE HOUSE
-//
-// A house with active residents cannot be deactivated.
 // --------------------------------------------------
 r.patch('/houses/:id/status', async (req, res, next) => {
     try {
@@ -327,11 +345,15 @@ r.post('/users', async (req, res, next) => {
                 error: 'Security accounts cannot be assigned as residents to houses',
             });
         }
+        const staffId = p.role === 'SECURITY'
+            ? p.staffId.trim().toUpperCase()
+            : null;
+        // Generate the password on the server.
+        const temporaryPassword = generateTemporaryPassword();
         await client.query('BEGIN');
         transactionStarted = true;
-        // Login uses usernames globally, so prevent duplicate
-        // usernames across all estates.
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [username]);
+        // Login usernames are global across all estates.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`username:${username}`]);
         const existingUser = await client.query(`
         SELECT id
         FROM users
@@ -344,6 +366,24 @@ r.post('/users', async (req, res, next) => {
             return res.status(409).json({
                 error: 'That username is already in use. Choose another username.',
             });
+        }
+        // Security staff IDs must be globally unique.
+        if (staffId) {
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`security-staff:${staffId}`]);
+            const existingStaff = await client.query(`
+          SELECT id
+          FROM users
+          WHERE staff_id IS NOT NULL
+            AND upper(staff_id) = $1
+          LIMIT 1
+        `, [staffId]);
+            if (existingStaff.rowCount) {
+                await client.query('ROLLBACK');
+                transactionStarted = false;
+                return res.status(409).json({
+                    error: 'That security staff ID is already assigned to another account.',
+                });
+            }
         }
         // Confirm the selected house belongs to this estate.
         if (p.houseId) {
@@ -366,7 +406,7 @@ r.post('/users', async (req, res, next) => {
                 });
             }
         }
-        const passwordHash = await (0, security_1.hashPassword)(p.temporaryPassword);
+        const passwordHash = await (0, security_1.hashPassword)(temporaryPassword);
         const q = await client.query(`
         INSERT INTO users (
           estate_id,
@@ -404,7 +444,7 @@ r.post('/users', async (req, res, next) => {
             username,
             p.phone,
             passwordHash,
-            p.role === 'SECURITY' ? p.staffId || null : null,
+            staffId,
         ]);
         const createdUser = q.rows[0];
         if (p.houseId) {
@@ -425,8 +465,15 @@ r.post('/users', async (req, res, next) => {
         await (0, audit_1.audit)(req.auth.estateId, req.auth.sub, 'ACCOUNT_CREATED', null, {
             userId: createdUser.id,
             role: p.role,
+            staffId,
         });
-        return res.status(201).json(createdUser);
+        // This is the only response that contains the plaintext password.
+        // It is never stored in the database or returned by GET /users.
+        return res.status(201).json({
+            ...createdUser,
+            temporaryPassword,
+            message: 'Account created. Copy the temporary password and share it securely with the account holder.',
+        });
     }
     catch (error) {
         if (transactionStarted) {

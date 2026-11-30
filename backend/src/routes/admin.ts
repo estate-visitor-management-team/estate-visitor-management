@@ -1,5 +1,5 @@
-
 import { Router } from 'express';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 import { pool } from '../db';
@@ -20,6 +20,16 @@ const r = Router();
 r.use(authenticate, allow('ADMIN'));
 
 // --------------------------------------------------
+// TEMPORARY PASSWORD GENERATION
+// --------------------------------------------------
+
+function generateTemporaryPassword(): string {
+  // 24 random bytes provide a strong, URL-safe temporary password.
+  // The plaintext is returned only in the account-creation response.
+  return randomBytes(24).toString('base64url');
+}
+
+// --------------------------------------------------
 // VALIDATION SCHEMAS
 // --------------------------------------------------
 
@@ -34,8 +44,23 @@ const createUserSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/),
   phone: z.string().trim().min(7).max(20),
   houseId: z.string().uuid().optional(),
-  staffId: z.string().trim().max(80).optional(),
-  temporaryPassword: z.string().min(12).max(128),
+  staffId: z.string().trim().min(2).max(80).optional(),
+}).superRefine((data, ctx) => {
+  if (data.role === 'SECURITY' && !data.staffId?.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['staffId'],
+      message: 'A staff ID is required for every security officer.',
+    });
+  }
+
+  if (data.role === 'RESIDENT' && data.staffId?.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['staffId'],
+      message: 'Residents cannot be assigned security staff IDs.',
+    });
+  }
 });
 
 const createHouseSchema = z.object({
@@ -200,9 +225,6 @@ r.post('/houses', async (req, res, next) => {
 
 // --------------------------------------------------
 // LIST HOUSES
-//
-// Default: active houses only.
-// ?includeInactive=true: all houses for administration.
 // --------------------------------------------------
 
 r.get('/houses', async (req, res, next) => {
@@ -303,8 +325,6 @@ r.patch('/houses/:id', async (req, res, next) => {
 
 // --------------------------------------------------
 // ACTIVATE / DEACTIVATE HOUSE
-//
-// A house with active residents cannot be deactivated.
 // --------------------------------------------------
 
 r.patch('/houses/:id/status', async (req, res, next) => {
@@ -413,14 +433,21 @@ r.post('/users', async (req, res, next) => {
       });
     }
 
+    const staffId =
+      p.role === 'SECURITY'
+        ? p.staffId!.trim().toUpperCase()
+        : null;
+
+    // Generate the password on the server.
+    const temporaryPassword = generateTemporaryPassword();
+
     await client.query('BEGIN');
     transactionStarted = true;
 
-    // Login uses usernames globally, so prevent duplicate
-    // usernames across all estates.
+    // Login usernames are global across all estates.
     await client.query(
       'SELECT pg_advisory_xact_lock(hashtext($1))',
-      [username],
+      [`username:${username}`],
     );
 
     const existingUser = await client.query(
@@ -440,6 +467,34 @@ r.post('/users', async (req, res, next) => {
       return res.status(409).json({
         error: 'That username is already in use. Choose another username.',
       });
+    }
+
+    // Security staff IDs must be globally unique.
+    if (staffId) {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`security-staff:${staffId}`],
+      );
+
+      const existingStaff = await client.query(
+        `
+          SELECT id
+          FROM users
+          WHERE staff_id IS NOT NULL
+            AND upper(staff_id) = $1
+          LIMIT 1
+        `,
+        [staffId],
+      );
+
+      if (existingStaff.rowCount) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+
+        return res.status(409).json({
+          error: 'That security staff ID is already assigned to another account.',
+        });
+      }
     }
 
     // Confirm the selected house belongs to this estate.
@@ -469,9 +524,7 @@ r.post('/users', async (req, res, next) => {
       }
     }
 
-    const passwordHash = await hashPassword(
-      p.temporaryPassword,
-    );
+    const passwordHash = await hashPassword(temporaryPassword);
 
     const q = await client.query(
       `
@@ -512,7 +565,7 @@ r.post('/users', async (req, res, next) => {
         username,
         p.phone,
         passwordHash,
-        p.role === 'SECURITY' ? p.staffId || null : null,
+        staffId,
       ],
     );
 
@@ -546,10 +599,17 @@ r.post('/users', async (req, res, next) => {
       {
         userId: createdUser.id,
         role: p.role,
+        staffId,
       },
     );
 
-    return res.status(201).json(createdUser);
+    // This is the only response that contains the plaintext password.
+    // It is never stored in the database or returned by GET /users.
+    return res.status(201).json({
+      ...createdUser,
+      temporaryPassword,
+      message: 'Account created. Copy the temporary password and share it securely with the account holder.',
+    });
   } catch (error: any) {
     if (transactionStarted) {
       await client.query('ROLLBACK').catch(() => undefined);

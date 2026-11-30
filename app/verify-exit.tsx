@@ -1,65 +1,111 @@
+
 import { useState } from 'react';
-import { Alert, ScrollView, Text } from 'react-native';
+import { ScrollView, Text } from 'react-native';
 
 import { Button, Card, Field, Title, s } from '../components/UI';
-import { useApp } from '../context/AppContext';
+import { api } from '../services/api';
+
+type ExitVisitor = {
+  id: string;
+  fullName: string;
+  phone: string;
+  purpose: string;
+  status: string;
+  residentName: string;
+  residentPhone: string;
+  houseNumber: string;
+  entryAt?: string | null;
+};
 
 export default function VerifyExit() {
-  const { visitors, updateVisitor, user } = useApp();
-
   const [token, setToken] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [visitor, setVisitor] = useState<ExitVisitor | null>(null);
   const [called, setCalled] = useState(false);
+  const [callOutcome, setCallOutcome] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
 
-  const v =
-    visitors.find(
-      (x) =>
-        x.exitToken &&
-        x.exitToken.toLowerCase() === token.trim().toLowerCase(),
-    ) || visitors.find((x) => x.id === selected);
-
-  function lookup() {
-    const found = visitors.find(
-      (x) =>
-        x.exitToken &&
-        x.exitToken.toLowerCase() === token.trim().toLowerCase(),
-    );
-
-    if (found) {
-      setSelected(found.id);
-    } else {
-      Alert.alert(
-        'Not found',
-        'No matching exit token.',
-      );
-    }
-  }
-
-  function confirm() {
-    if (!v || v.status !== 'EXIT_REQUESTED' || !called) {
-      Alert.alert(
-        'Verification required',
-        'Validate the exit pass and call the resident before confirming sign-out.',
-      );
-
+  async function lookup() {
+    if (!token.trim()) {
+      setError('Enter the visitor exit token.');
       return;
     }
 
-    updateVisitor(v.id, {
-      status: 'EXITED',
-      exitAt: new Date().toISOString(),
-      exitOfficer: user?.staffId || user?.id,
-    });
+    setLoading(true);
+    setError('');
+    setMessage('');
+    setVisitor(null);
+    setCalled(false);
+    setCallOutcome('');
 
-    Alert.alert(
-      'Sign-out recorded',
-      'Resident exit notification is simulated. The visit is automatically saved to history.',
-    );
+    try {
+      const response = await api.post<ExitVisitor>(
+        '/visitors/gate/exit/lookup',
+        { token: token.trim() },
+      );
+
+      setVisitor(response.data);
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to verify this exit token.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function confirmExit() {
+    if (!visitor || visitor.status !== 'EXIT_REQUESTED') {
+      setError('This visitor does not have a pending exit request.');
+      return;
+    }
+
+    if (!called) {
+      setError('Call the resident before confirming the visitor exit.');
+      return;
+    }
+
+    if (callOutcome.trim().length < 2) {
+      setError('Enter the outcome of the resident phone call.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setMessage('');
+
+    try {
+      await api.post(
+        `/visitors/gate/${visitor.id}/confirm-exit`,
+        {
+          residentPhoneCalled: true,
+          callOutcome: callOutcome.trim(),
+        },
+      );
+
+      setVisitor({
+        ...visitor,
+        status: 'EXITED',
+      });
+
+      setMessage('Visitor exit successfully recorded.');
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Could not confirm visitor exit.',
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
     <ScrollView style={s.page}>
-      <Title sub="A separate one-time exit credential is required">
+      <Title sub="Verify the one-time exit credential and contact the resident">
         Verify Visitor Exit
       </Title>
 
@@ -67,86 +113,99 @@ export default function VerifyExit() {
         label="Exit token"
         value={token}
         onChangeText={setToken}
-        placeholder="EV-EXIT-XXXXXX"
+        placeholder="Enter visitor exit token"
       />
 
       <Button
-        title="Look up exit pass"
+        title={loading ? 'PLEASE WAIT...' : 'LOOK UP EXIT PASS'}
         onPress={lookup}
+        disabled={loading}
       />
 
-      {v ? (
+      {error ? (
+        <Text style={{ color: '#DC2626', marginTop: 12 }}>
+          {error}
+        </Text>
+      ) : null}
+
+      {message ? (
+        <Text style={{ color: '#15803D', marginTop: 12 }}>
+          {message}
+        </Text>
+      ) : null}
+
+      {visitor ? (
         <Card>
-          <Text
-            style={{
-              fontWeight: '900',
-              fontSize: 18,
-            }}
-          >
-            {v.fullName}
+          <Text style={{ fontWeight: '900', fontSize: 18 }}>
+            {visitor.fullName}
           </Text>
 
-          <Text>
-            {v.phone} · {v.purpose}
-          </Text>
+          <Text>{visitor.phone} · {visitor.purpose}</Text>
 
           <Text>
             Entry time:{' '}
-            {v.entryAt
-              ? new Date(v.entryAt).toLocaleString()
+            {visitor.entryAt
+              ? new Date(visitor.entryAt).toLocaleString()
               : '—'}
           </Text>
 
-          <Text
-            style={{
-              fontWeight: '800',
-              marginTop: 10,
-            }}
-          >
+          <Text style={{ marginTop: 12, fontWeight: '800' }}>
             HOST INFORMATION
           </Text>
 
           <Text>
-            {v.residentName} · House {v.houseNumber}
+            {visitor.residentName} · House {visitor.houseNumber}
           </Text>
 
-          <Text>
-            Resident registered phone: {v.residentPhone}
+          <Text>Resident phone: {visitor.residentPhone}</Text>
+
+          <Text style={{ marginTop: 12, fontWeight: '900' }}>
+            STATUS: {visitor.status}
           </Text>
 
-          <Text
-            style={{
-              marginTop: 10,
-              fontWeight: '800',
-            }}
-          >
-            EXIT VERIFICATION PENDING
-          </Text>
+          {visitor.status === 'EXIT_REQUESTED' ? (
+            <>
+              <Button
+                title={
+                  called
+                    ? 'RESIDENT CALL CONFIRMED'
+                    : 'I HAVE CALLED THE RESIDENT'
+                }
+                kind="secondary"
+                onPress={() => {
+                  setCalled(true);
+                  setError('');
+                }}
+                disabled={loading || called}
+              />
 
-          <Button
-            title="I called the resident and confirmed"
-            kind="secondary"
-            onPress={() => {
-              setCalled(true);
+              {called ? (
+                <>
+                  <Field
+                    label="Resident call outcome"
+                    value={callOutcome}
+                    onChangeText={setCallOutcome}
+                    placeholder="Describe the call outcome"
+                  />
 
-              Alert.alert(
-                'Call confirmation',
-                'Call confirmation marked for this demo. Production should record time and officer.',
-              );
-            }}
-          />
+                  <Button
+                    title="CONFIRM VISITOR SIGN-OUT"
+                    onPress={confirmExit}
+                    disabled={loading}
+                  />
+                </>
+              ) : null}
+            </>
+          ) : null}
 
-          <Button
-            title="CONFIRM SIGN-OUT"
-            onPress={confirm}
-          />
+          {visitor.status === 'EXITED' ||
+          visitor.status === 'COMPLETED' ? (
+            <Text style={{ marginTop: 12 }}>
+              This visitor's exit has already been recorded.
+            </Text>
+          ) : null}
         </Card>
       ) : null}
-
-      <Text style={{ color: '#66736B' }}>
-        Do not mark an exit complete until the resident call verification
-        has been performed.
-      </Text>
     </ScrollView>
   );
 }

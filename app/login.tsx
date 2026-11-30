@@ -1,3 +1,4 @@
+
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -17,6 +18,7 @@ import {
 
 import { useApp } from '../context/AppContext';
 import { colors } from '../constants/colors';
+import { UserRole } from '../types';
 
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -33,16 +35,38 @@ function getErrorMessage(error: unknown): string {
     : 'An unexpected error occurred.';
 }
 
+const validRoles: UserRole[] = [
+  'admin',
+  'resident',
+  'security',
+];
+
+const roleLabels: Record<UserRole, string> = {
+  admin: 'Administrator',
+  resident: 'Resident',
+  security: 'Security Officer',
+};
+
 export default function Login() {
   const { signIn } = useApp();
 
   const params = useLocalSearchParams<{
     username?: string;
+    role?: string;
   }>();
 
+  const selectedRole = Array.isArray(params.role)
+    ? params.role[0]
+    : params.role;
+
+  const selectedUsername = Array.isArray(params.username)
+    ? params.username[0]
+    : params.username;
+
   const [username, setUsername] = useState(
-    params.username || '',
+    selectedUsername || '',
   );
+
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -57,10 +81,26 @@ export default function Login() {
       return;
     }
 
+    if (
+      selectedRole &&
+      !validRoles.includes(selectedRole as UserRole)
+    ) {
+      setErrorMessage(
+        'Invalid account type. Please return and choose your account type again.',
+      );
+      return;
+    }
+
     try {
       setLoading(true);
 
-      await signIn(username.trim(), password);
+      await signIn(
+        username.trim(),
+        password,
+        selectedRole
+          ? (selectedRole as UserRole)
+          : undefined,
+      );
 
       router.replace('/');
     } catch (error) {
@@ -84,6 +124,39 @@ export default function Login() {
       <Title sub="Secure visitor registration, approval and estate access management">
         ESTATE VISITOR MANAGEMENT
       </Title>
+
+      {selectedRole && validRoles.includes(selectedRole as UserRole) ? (
+        <View
+          style={{
+            backgroundColor: colors.primaryLight,
+            borderColor: colors.border,
+            borderWidth: 1,
+            borderRadius: 12,
+            padding: 14,
+            marginBottom: 20,
+          }}
+        >
+          <Text
+            style={{
+              color: colors.muted,
+              fontSize: 12,
+              marginBottom: 4,
+            }}
+          >
+            SIGNING IN AS
+          </Text>
+
+          <Text
+            style={{
+              color: colors.primary,
+              fontSize: 17,
+              fontWeight: '800',
+            }}
+          >
+            {roleLabels[selectedRole as UserRole]}
+          </Text>
+        </View>
+      ) : null}
 
       <Text
         style={{
@@ -116,15 +189,20 @@ export default function Login() {
       {errorMessage ? (
         <View
           style={{
-            backgroundColor: '#FEE2E2',
-            borderColor: '#FCA5A5',
+            backgroundColor: colors.dangerLight,
+            borderColor: colors.danger,
             borderWidth: 1,
             borderRadius: 10,
             padding: 12,
             marginBottom: 12,
           }}
         >
-          <Text style={{ color: '#991B1B', lineHeight: 21 }}>
+          <Text
+            style={{
+              color: colors.danger,
+              lineHeight: 21,
+            }}
+          >
             {errorMessage}
           </Text>
         </View>
@@ -133,6 +211,7 @@ export default function Login() {
       <Button
         title={loading ? 'Signing in...' : 'Sign In'}
         onPress={handleLogin}
+        disabled={loading}
       />
 
       {loading ? (
@@ -163,9 +242,9 @@ export default function Login() {
 
       <View style={{ marginTop: 15 }}>
         <Button
-          title="Back to Welcome"
+          title="Back to Account Selection"
           kind="secondary"
-          onPress={() => router.replace('/')}
+          onPress={() => router.replace('/sign-in')}
         />
       </View>
     </ScrollView>

@@ -1,13 +1,11 @@
-
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   Text,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import axios from 'axios';
 
 import { Button, Card, Stat, Title, s } from '../../components/UI';
@@ -26,6 +24,44 @@ type AdminDashboard = {
   visitorsExitedToday: number;
 };
 
+type SecurityInsideVisitor = {
+  id: string;
+  fullName: string;
+  phone: string;
+  purpose: string;
+  entryAt: string | null;
+  residentName: string;
+  residentPhone: string;
+  houseNumber: string;
+};
+
+type SecurityPendingVisitor = {
+  id: string;
+  fullName: string;
+  phone: string;
+  purpose: string;
+  expectedAt: string | null;
+  residentName: string;
+  residentPhone: string;
+  houseNumber: string;
+  requestedAt: string | null;
+};
+
+type SecurityDashboard = {
+  visitorsToday: number;
+  currentlyInside: number;
+  pendingApprovals: number;
+  exitRequests: number;
+  inside: SecurityInsideVisitor[];
+  pending: SecurityPendingVisitor[];
+};
+
+type ExitPass = {
+  visitorName: string;
+  token: string;
+  expiresInSeconds: number;
+};
+
 const emptyDashboard: AdminDashboard = {
   houses: 0,
   residents: 0,
@@ -36,7 +72,16 @@ const emptyDashboard: AdminDashboard = {
   visitorsExitedToday: 0,
 };
 
-function fmt(value?: string) {
+const emptySecurityDashboard: SecurityDashboard = {
+  visitorsToday: 0,
+  currentlyInside: 0,
+  pendingApprovals: 0,
+  exitRequests: 0,
+  inside: [],
+  pending: [],
+};
+
+function fmt(value?: string | null) {
   return value ? new Date(value).toLocaleString() : '—';
 }
 
@@ -46,7 +91,7 @@ function getErrorMessage(error: unknown): string {
       error.response?.data?.message ||
       error.response?.data?.error ||
       error.message ||
-      'Unable to load dashboard.'
+      'Unable to complete the request.'
     );
   }
 
@@ -56,13 +101,25 @@ function getErrorMessage(error: unknown): string {
 }
 
 export default function Home() {
-  const { user, visitors, updateVisitor } = useApp();
+  const { user } = useApp();
 
   const [dashboard, setDashboard] =
     useState<AdminDashboard>(emptyDashboard);
 
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState('');
+
+  const [securityDashboard, setSecurityDashboard] =
+    useState<SecurityDashboard>(emptySecurityDashboard);
+
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityError, setSecurityError] = useState('');
+
+  // Resident dashboard state
+  const [residentVisitors, setResidentVisitors] = useState<Visitor[]>([]);
+  const [residentLoading, setResidentLoading] = useState(false);
+  const [residentError, setResidentError] = useState('');
+  const [exitPass, setExitPass] = useState<ExitPass | null>(null);
 
   const loadAdminDashboard = useCallback(async () => {
     if (user?.role !== 'admin') return;
@@ -84,11 +141,125 @@ export default function Home() {
     }
   }, [user?.role]);
 
+  const loadSecurityDashboard = useCallback(async () => {
+    if (user?.role !== 'security') return;
+
+    try {
+      setSecurityLoading(true);
+      setSecurityError('');
+
+      const response = await api.get<SecurityDashboard>(
+        '/visitors/gate/dashboard',
+      );
+
+      setSecurityDashboard({
+        ...emptySecurityDashboard,
+        ...response.data,
+        inside: response.data.inside || [],
+        pending: response.data.pending || [],
+      });
+    } catch (error) {
+      console.error('Security dashboard error:', error);
+      setSecurityError(getErrorMessage(error));
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, [user?.role]);
+
+  const loadResidentVisitors = useCallback(async () => {
+    if (user?.role !== 'resident') return;
+
+    try {
+      setResidentLoading(true);
+      setResidentError('');
+
+      const response = await api.get<Visitor[]>('/visitors/mine');
+
+      setResidentVisitors(
+        Array.isArray(response.data) ? response.data : [],
+      );
+    } catch (error) {
+      console.error('Resident visitors error:', error);
+      setResidentError(getErrorMessage(error));
+    } finally {
+      setResidentLoading(false);
+    }
+  }, [user?.role]);
+
+  const requestCheckout = async (visitor: Visitor) => {
+    try {
+      setResidentError('');
+
+      const response = await api.post<{
+        exitToken: string;
+        expiresInSeconds: number;
+      }>(`/visitors/${visitor.id}/checkout`);
+
+      setExitPass({
+        visitorName: visitor.fullName,
+        token: response.data.exitToken,
+        expiresInSeconds: response.data.expiresInSeconds,
+      });
+
+      await loadResidentVisitors();
+    } catch (error) {
+      console.error('Visitor checkout request error:', error);
+      setResidentError(getErrorMessage(error));
+    }
+  };
+
+  const acknowledgeDeparture = async (visitor: Visitor) => {
+    try {
+      setResidentError('');
+
+      await api.post(`/visitors/${visitor.id}/acknowledge`);
+
+      setExitPass(null);
+      await loadResidentVisitors();
+    } catch (error) {
+      console.error('Visitor acknowledgement error:', error);
+      setResidentError(getErrorMessage(error));
+    }
+  };
+
+  const decideVisitor = async (
+    visitor: Visitor,
+    decision: 'ACCEPTED' | 'REJECTED',
+  ) => {
+    try {
+      setResidentError('');
+
+      await api.post(`/visitors/${visitor.id}/decision`, {
+        decision,
+      });
+
+      await loadResidentVisitors();
+    } catch (error) {
+      console.error('Visitor approval decision error:', error);
+      setResidentError(getErrorMessage(error));
+    }
+  };
+
   useEffect(() => {
     if (user?.role === 'admin') {
-      loadAdminDashboard();
+      void loadAdminDashboard();
     }
   }, [user?.role, loadAdminDashboard]);
+
+  useEffect(() => {
+    if (user?.role === 'security') {
+      void loadSecurityDashboard();
+    }
+  }, [user?.role, loadSecurityDashboard]);
+
+  // Reload resident records whenever the resident dashboard is opened.
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.role === 'resident') {
+        void loadResidentVisitors();
+      }
+    }, [user?.role, loadResidentVisitors]),
+  );
 
   if (!user) {
     return (
@@ -98,40 +269,21 @@ export default function Home() {
     );
   }
 
-  const mine =
-    user.role === 'resident'
-      ? visitors.filter((v) => v.residentPhone === user.phone)
-      : visitors;
-
-  const inside = mine.filter((v) => v.status === 'INSIDE');
-
-  const pending = mine.filter(
-    (v) => v.status === 'AWAITING_APPROVAL',
+  const residentInside = residentVisitors.filter(
+    (visitor) => visitor.status === 'INSIDE',
   );
 
-  const expected = mine.filter(
-    (v) => v.status === 'EXPECTED',
+  const residentPending = residentVisitors.filter(
+    (visitor) => visitor.status === 'AWAITING_APPROVAL',
   );
 
-  const completed = mine.filter((v) =>
-    ['EXITED', 'COMPLETED'].includes(v.status),
+  const expected = residentVisitors.filter(
+    (visitor) => visitor.status === 'EXPECTED',
   );
 
-  const makeCheckout = (visitor: Visitor) => {
-    const token =
-      'EV-EXIT-' +
-      Math.random().toString(36).slice(2, 8).toUpperCase();
-
-    updateVisitor(visitor.id, {
-      status: 'EXIT_REQUESTED',
-      exitToken: token,
-    });
-
-    Alert.alert(
-      'Exit pass generated',
-      `Share this one-time demo exit token with the visitor:\n\n${token}`,
-    );
-  };
+  const completed = residentVisitors.filter((visitor) =>
+    ['EXITED', 'COMPLETED'].includes(visitor.status),
+  );
 
   return (
     <ScrollView
@@ -146,9 +298,41 @@ export default function Home() {
             : 'Estate Management Dashboard'}
       </Title>
 
-      {/* RESIDENT DASHBOARD */}
+      {/* RESIDENT DASHBOARD - LIVE BACKEND DATA */}
       {user.role === 'resident' ? (
         <>
+          <Title sub="Your visitor records and approvals">
+            Resident operations
+          </Title>
+
+          <Button
+            title={residentLoading ? 'Refreshing...' : 'Refresh Visitors'}
+            onPress={loadResidentVisitors}
+            kind="secondary"
+            disabled={residentLoading}
+          />
+
+          {residentLoading ? (
+            <ActivityIndicator
+              style={{ marginVertical: 20 }}
+              color={colors.primary}
+            />
+          ) : null}
+
+          {residentError ? (
+            <Card>
+              <Text style={{ color: '#B91C1C', lineHeight: 21 }}>
+                {residentError}
+              </Text>
+
+              <Button
+                title="Try again"
+                onPress={loadResidentVisitors}
+                kind="secondary"
+              />
+            </Card>
+          ) : null}
+
           <View
             style={{
               flexDirection: 'row',
@@ -156,11 +340,23 @@ export default function Home() {
               gap: 10,
             }}
           >
-            <Stat label="Today's visitors" value={mine.length} />
+            <Stat
+              label="Total visitors"
+              value={residentVisitors.length}
+            />
             <Stat label="Expected" value={expected.length} />
-            <Stat label="Currently visiting" value={inside.length} />
-            <Stat label="Pending approvals" value={pending.length} />
-            <Stat label="Completed visits" value={completed.length} />
+            <Stat
+              label="Currently visiting"
+              value={residentInside.length}
+            />
+            <Stat
+              label="Pending approvals"
+              value={residentPending.length}
+            />
+            <Stat
+              label="Completed visits"
+              value={completed.length}
+            />
           </View>
 
           <Button
@@ -168,64 +364,218 @@ export default function Home() {
             onPress={() => router.push('/register-visitor')}
           />
 
-          <Title sub="Visitors linked to your house">
-            My active visitors
-          </Title>
-
-          {mine.length === 0 ? (
+          {/* One-time exit pass */}
+          {exitPass ? (
             <Card>
-              <Text style={{ color: colors.muted }}>
-                You have no visitor records yet.
+              <Text style={{ fontWeight: '900', fontSize: 17 }}>
+                Visitor exit pass
+              </Text>
+
+              <Text style={{ color: colors.muted, marginTop: 6 }}>
+                Show this pass to the security officer for{' '}
+                {exitPass.visitorName}.
+              </Text>
+
+              <Text
+                selectable
+                style={{
+                  fontWeight: '900',
+                  fontSize: 18,
+                  letterSpacing: 1,
+                  marginTop: 14,
+                  padding: 12,
+                  backgroundColor: '#F3E8FF',
+                  borderRadius: 8,
+                  color: colors.primary,
+                }}
+              >
+                {exitPass.token}
+              </Text>
+
+              <Text style={{ color: colors.muted, marginTop: 8 }}>
+                This pass expires in approximately{' '}
+                {Math.ceil(exitPass.expiresInSeconds / 60)} minutes.
+              </Text>
+
+              <Text style={{ color: colors.muted, marginTop: 5 }}>
+                Keep this token available for the security officer.
+                It is displayed here only after the checkout request.
               </Text>
             </Card>
           ) : null}
 
-          {mine.map((visitor) => (
+          <Title sub="Visitors registered under your resident account">
+            My visitors
+          </Title>
+
+          {!residentLoading && residentVisitors.length === 0 ? (
+            <Card>
+              <Text style={{ color: colors.muted }}>
+                You have no visitor records yet. Register a visitor
+                to get started.
+              </Text>
+            </Card>
+          ) : null}
+
+          {residentVisitors.map((visitor) => (
             <Card key={visitor.id}>
               <Text style={{ fontWeight: '800', fontSize: 16 }}>
                 {visitor.fullName}
               </Text>
 
-              <Text style={{ color: colors.muted, marginTop: 4 }}>
-                {visitor.purpose} · {visitor.status.replaceAll('_', ' ')}
+              <Text style={{ color: colors.muted, marginTop: 5 }}>
+                {visitor.phone}
               </Text>
 
               <Text style={{ marginTop: 5 }}>
-                Entry token: {visitor.entryToken}
+                Purpose: {visitor.purpose}
               </Text>
 
+              <Text style={{ marginTop: 5 }}>
+                House: {visitor.houseNumber}
+              </Text>
+
+              <Text style={{ marginTop: 5 }}>
+                Expected: {fmt(visitor.expectedAt)}
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 8,
+                  fontWeight: '800',
+                  color:
+                    visitor.status === 'REJECTED'
+                      ? '#B91C1C'
+                      : visitor.status === 'APPROVED' ||
+                          visitor.status === 'INSIDE'
+                        ? '#15803D'
+                        : colors.primary,
+                }}
+              >
+                Status: {visitor.status.replaceAll('_', ' ')}
+              </Text>
+
+              {visitor.status === 'AWAITING_APPROVAL' ? (
+                <>
+                  <Text style={{ color: colors.muted, marginTop: 8 }}>
+                    Security has requested your permission for this
+                    visitor to enter.
+                  </Text>
+
+                  <Button
+                    title="Approve visitor"
+                    onPress={() => decideVisitor(visitor, 'ACCEPTED')}
+                  />
+
+                  <Button
+                    title="Reject visitor"
+                    kind="danger"
+                    onPress={() => decideVisitor(visitor, 'REJECTED')}
+                  />
+                </>
+              ) : null}
+
+              {visitor.status === 'APPROVED' ? (
+                <Text style={{ color: colors.muted, marginTop: 8 }}>
+                  Entry approved. The visitor is waiting for security
+                  to confirm entry.
+                </Text>
+              ) : null}
+
               {visitor.status === 'INSIDE' ? (
-                <Button
-                  title="Request visitor checkout"
-                  onPress={() => makeCheckout(visitor)}
-                />
+                <>
+                  <Text style={{ color: colors.muted, marginTop: 8 }}>
+                    This visitor is currently inside the estate.
+                  </Text>
+
+                  <Button
+                    title="Request visitor checkout"
+                    onPress={() => requestCheckout(visitor)}
+                  />
+                </>
+              ) : null}
+
+              {visitor.status === 'EXIT_REQUESTED' ? (
+                <Text style={{ color: colors.muted, marginTop: 8 }}>
+                  Checkout has been requested. The security officer
+                  must verify the exit pass and confirm departure.
+                </Text>
               ) : null}
 
               {visitor.status === 'EXITED' ? (
-                <Button
-                  title="DONE · Acknowledge departure"
-                  kind="secondary"
-                  onPress={() => {
-                    updateVisitor(visitor.id, {
-                      status: 'COMPLETED',
-                      residentAcknowledged: true,
-                    });
+                <>
+                  <Text style={{ color: colors.muted, marginTop: 8 }}>
+                    Security has confirmed this visitor's departure.
+                  </Text>
 
-                    Alert.alert(
-                      'Acknowledged',
-                      'Visit moved to completed history.',
-                    );
-                  }}
-                />
+                  <Button
+                    title="Acknowledge departure"
+                    kind="secondary"
+                    onPress={() => acknowledgeDeparture(visitor)}
+                  />
+                </>
+              ) : null}
+
+              {visitor.status === 'COMPLETED' ? (
+                <Text style={{ color: colors.muted, marginTop: 8 }}>
+                  This visit has been completed.
+                </Text>
+              ) : null}
+
+              {visitor.status === 'REJECTED' ? (
+                <Text style={{ color: '#B91C1C', marginTop: 8 }}>
+                  Entry was rejected.
+                </Text>
               ) : null}
             </Card>
           ))}
         </>
       ) : null}
 
-      {/* SECURITY DASHBOARD */}
+      {/* SECURITY DASHBOARD - LIVE BACKEND DATA */}
       {user.role === 'security' ? (
         <>
+          <Title sub="Live gate activity from your estate database">
+            Security operations
+          </Title>
+
+          <Button
+            title={
+              securityLoading
+                ? 'Refreshing...'
+                : 'Refresh Security Dashboard'
+            }
+            onPress={loadSecurityDashboard}
+            kind="secondary"
+            disabled={securityLoading}
+          />
+
+          {securityLoading ? (
+            <ActivityIndicator
+              style={{ marginVertical: 20 }}
+              color={colors.primary}
+            />
+          ) : null}
+
+          {securityError ? (
+            <Card>
+              <Text style={{ color: '#B91C1C', lineHeight: 21 }}>
+                {securityError}
+              </Text>
+
+              <Text style={{ color: colors.muted, marginTop: 8 }}>
+                Confirm that the backend is running and your security
+                account is active.
+              </Text>
+
+              <Button
+                title="Try again"
+                onPress={loadSecurityDashboard}
+                kind="secondary"
+              />
+            </Card>
+          ) : null}
+
           <View
             style={{
               flexDirection: 'row',
@@ -233,34 +583,40 @@ export default function Home() {
               gap: 10,
             }}
           >
-            <Stat label="Today's visitors" value={mine.length} />
-            <Stat label="Awaiting approval" value={pending.length} />
-            <Stat label="Currently inside" value={inside.length} />
-
+            <Stat
+              label="Visitors today"
+              value={securityDashboard.visitorsToday}
+            />
+            <Stat
+              label="Awaiting approval"
+              value={securityDashboard.pendingApprovals}
+            />
+            <Stat
+              label="Currently inside"
+              value={securityDashboard.currentlyInside}
+            />
             <Stat
               label="Exit requests"
-              value={
-                mine.filter((v) => v.status === 'EXIT_REQUESTED').length
-              }
+              value={securityDashboard.exitRequests}
             />
           </View>
 
           <Button
-            title="Verify entry token"
+            title="Verify entry pass"
             onPress={() => router.push('/verify-entry')}
           />
 
           <Button
-            title="Verify exit token"
+            title="Verify exit pass"
             onPress={() => router.push('/verify-exit')}
             kind="secondary"
           />
 
-          <Title sub="Live gate register">
+          <Title sub="Visitors whose entry has been confirmed">
             Currently inside estate
           </Title>
 
-          {inside.length === 0 ? (
+          {securityDashboard.inside.length === 0 ? (
             <Card>
               <Text style={{ color: colors.muted }}>
                 No visitors are currently inside.
@@ -268,27 +624,35 @@ export default function Home() {
             </Card>
           ) : null}
 
-          {inside.map((visitor) => (
+          {securityDashboard.inside.map((visitor) => (
             <Card key={visitor.id}>
-              <Text style={{ fontWeight: '800' }}>
+              <Text style={{ fontWeight: '800', fontSize: 16 }}>
                 {visitor.fullName}
               </Text>
 
-              <Text>
+              <Text style={{ color: colors.muted, marginTop: 5 }}>
                 {visitor.phone} · House {visitor.houseNumber}
               </Text>
 
-              <Text>
+              <Text style={{ marginTop: 5 }}>
+                Purpose: {visitor.purpose}
+              </Text>
+
+              <Text style={{ marginTop: 5 }}>
                 Host: {visitor.residentName} ({visitor.residentPhone})
               </Text>
 
-              <Text>Entered: {fmt(visitor.entryAt)}</Text>
+              <Text style={{ marginTop: 5 }}>
+                Entered: {fmt(visitor.entryAt)}
+              </Text>
             </Card>
           ))}
 
-          <Title>Awaiting resident approval</Title>
+          <Title sub="Visitors waiting for the resident to approve entry">
+            Awaiting resident approval
+          </Title>
 
-          {pending.length === 0 ? (
+          {securityDashboard.pending.length === 0 ? (
             <Card>
               <Text style={{ color: colors.muted }}>
                 No pending approvals.
@@ -296,19 +660,30 @@ export default function Home() {
             </Card>
           ) : null}
 
-          {pending.map((visitor) => (
+          {securityDashboard.pending.map((visitor) => (
             <Card key={visitor.id}>
-              <Text style={{ fontWeight: '800' }}>
+              <Text style={{ fontWeight: '800', fontSize: 16 }}>
                 {visitor.fullName}
               </Text>
 
-              <Text>
-                {visitor.phone} · {visitor.residentName} ·{' '}
-                {visitor.houseNumber}
+              <Text style={{ color: colors.muted, marginTop: 5 }}>
+                {visitor.phone} · House {visitor.houseNumber}
+              </Text>
+
+              <Text style={{ marginTop: 5 }}>
+                Host: {visitor.residentName} ({visitor.residentPhone})
+              </Text>
+
+              <Text style={{ marginTop: 5 }}>
+                Purpose: {visitor.purpose}
+              </Text>
+
+              <Text style={{ marginTop: 5 }}>
+                Expected: {fmt(visitor.expectedAt)}
               </Text>
 
               <Text style={{ color: colors.muted, marginTop: 5 }}>
-                Awaiting resident approval.
+                Approval requested: {fmt(visitor.requestedAt)}
               </Text>
             </Card>
           ))}
@@ -326,6 +701,7 @@ export default function Home() {
             title={dashboardLoading ? 'Refreshing...' : 'Refresh Dashboard'}
             onPress={loadAdminDashboard}
             kind="secondary"
+            disabled={dashboardLoading}
           />
 
           {dashboardLoading ? (
@@ -345,6 +721,12 @@ export default function Home() {
                 Check that the backend is running and your administrator
                 session is valid.
               </Text>
+
+              <Button
+                title="Try again"
+                onPress={loadAdminDashboard}
+                kind="secondary"
+              />
             </Card>
           ) : null}
 
@@ -399,9 +781,39 @@ export default function Home() {
             />
           </Card>
 
+          <Card>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>
+              Resident management
+            </Text>
+
+            <Text style={{ color: colors.muted, marginTop: 5 }}>
+              Create resident accounts, assign residents to houses,
+              view resident details, and manage account access.
+            </Text>
+
+            <Button
+              title="Manage residents"
+              onPress={() => router.push('/residents')}
+            />
+          </Card>
+
+          <Card>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>
+              Security staff management
+            </Text>
+
+            <Text style={{ color: colors.muted, marginTop: 5 }}>
+              Create security accounts, assign unique staff IDs,
+              and manage officer access.
+            </Text>
+
+            <Button
+              title="Manage security officers"
+              onPress={() => router.push('/security')}
+            />
+          </Card>
+
           {[
-            'Resident management',
-            'Security staff management',
             'Visitor register',
             'Reports and analytics',
             'Audit trail',

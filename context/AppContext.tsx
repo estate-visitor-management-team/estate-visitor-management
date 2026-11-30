@@ -5,6 +5,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -28,7 +29,11 @@ type ContextValue = {
   visitors: Visitor[];
   isReady: boolean;
   mustChangePassword: boolean;
-  signIn: (username: string, password: string) => Promise<void>;
+  signIn: (
+    username: string,
+    password: string,
+    expectedRole?: UserRole,
+  ) => Promise<void>;
   completePasswordChange: (
     currentPassword: string,
     newPassword: string,
@@ -36,7 +41,10 @@ type ContextValue = {
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   addVisitor: (visitor: Visitor) => void;
-  updateVisitor: (id: string, patch: Partial<Visitor>) => void;
+  updateVisitor: (
+    id: string,
+    patch: Partial<Visitor>,
+  ) => void;
 };
 
 const Ctx = createContext<ContextValue | null>(null);
@@ -53,6 +61,9 @@ function mapRole(
 
     case 'SECURITY':
       return 'security';
+
+    default:
+      throw new Error('Unsupported account role.');
   }
 }
 
@@ -83,8 +94,13 @@ export function AppProvider({
   const [mustChangePassword, setMustChangePassword] =
     useState(false);
 
+  // Prevent startup restoration from overwriting a newer login.
+  const sessionVersion = useRef(0);
+
   const refreshProfile = useCallback(async () => {
-    const response = await api.get<AuthMeResponse>('/auth/me');
+    const response = await api.get<AuthMeResponse>(
+      '/auth/me',
+    );
 
     const authenticatedUser = mapUser(response.data.user);
 
@@ -94,16 +110,18 @@ export function AppProvider({
     );
   }, []);
 
-  // Restore and verify the session on app startup.
+  // Restore an existing session when the application starts.
   useEffect(() => {
     let mounted = true;
+    const versionAtStart = sessionVersion.current;
 
     async function restoreSession() {
       try {
         const saved = await getSavedSession();
 
+        // No previous session exists. Do not clear storage here:
+        // a login may be saving a new session concurrently.
         if (!saved.accessToken) {
-          await clearSession();
           return;
         }
 
@@ -111,7 +129,13 @@ export function AppProvider({
           '/auth/me',
         );
 
-        if (!mounted) return;
+        // Ignore restoration if a login/logout occurred meanwhile.
+        if (
+          !mounted ||
+          sessionVersion.current !== versionAtStart
+        ) {
+          return;
+        }
 
         const authenticatedUser = mapUser(
           response.data.user,
@@ -127,11 +151,17 @@ export function AppProvider({
           error,
         );
 
-        await clearSession();
+        // Only clear the session if it is still the same
+        // session that this restoration attempt was checking.
+        if (
+          sessionVersion.current === versionAtStart
+        ) {
+          await clearSession();
 
-        if (mounted) {
-          setUser(null);
-          setMustChangePassword(false);
+          if (mounted) {
+            setUser(null);
+            setMustChangePassword(false);
+          }
         }
       } finally {
         if (mounted) {
@@ -147,9 +177,18 @@ export function AppProvider({
     };
   }, []);
 
-  // Sign in using real backend credentials.
+  // Authenticate and establish the application session.
   const signIn = useCallback(
-    async (username: string, password: string) => {
+    async (
+      username: string,
+      password: string,
+      expectedRole?: UserRole,
+    ) => {
+      // Invalidate any startup restoration already in progress.
+      sessionVersion.current += 1;
+
+      const loginVersion = sessionVersion.current;
+
       const response = await api.post<LoginResponse>(
         '/auth/login',
         {
@@ -159,18 +198,37 @@ export function AppProvider({
       );
 
       const result = response.data;
+      const actualRole = mapRole(result.user.role);
 
-      // Save the access token before requesting /auth/me.
-      // The API interceptor uses this token automatically.
+      if (
+        !result.accessToken ||
+        !result.refreshToken
+      ) {
+        throw new Error(
+          'The server did not return a valid login session.',
+        );
+      }
+
+      // Verify that the selected account type matches.
+      if (
+        expectedRole &&
+        actualRole !== expectedRole
+      ) {
+        throw new Error(
+          `This account is registered as ${actualRole}. Please choose the correct account type.`,
+        );
+      }
+
       const temporaryUser: AppUser = {
         id: result.user.id,
         name: username.trim(),
         username: username.trim(),
-        role: mapRole(result.user.role),
+        role: actualRole,
         phone: '',
         estateId: '',
       };
 
+      // Save the tokens immediately after successful login.
       await saveSession(
         result.accessToken,
         result.refreshToken,
@@ -187,6 +245,24 @@ export function AppProvider({
           profile.data.user,
         );
 
+        if (
+          expectedRole &&
+          authenticatedUser.role !== expectedRole
+        ) {
+          throw new Error(
+            'The account role could not be verified. Please contact your estate administrator.',
+          );
+        }
+
+        // Confirm that this login has not been superseded.
+        if (
+          sessionVersion.current !== loginVersion
+        ) {
+          throw new Error(
+            'This login session was replaced. Please sign in again.',
+          );
+        }
+
         await saveSession(
           result.accessToken,
           result.refreshToken,
@@ -200,9 +276,15 @@ export function AppProvider({
         );
         setVisitors([]);
       } catch (error) {
-        await clearSession();
-        setUser(null);
-        setMustChangePassword(false);
+        // Do not clear a newer session created by another login.
+        if (
+          sessionVersion.current === loginVersion
+        ) {
+          await clearSession();
+
+          setUser(null);
+          setMustChangePassword(false);
+        }
 
         throw error;
       }
@@ -210,16 +292,36 @@ export function AppProvider({
     [],
   );
 
-  // Change password and require a fresh login.
+  // Change the temporary password and require a fresh login.
   const completePasswordChange = useCallback(
     async (
       currentPassword: string,
       newPassword: string,
     ) => {
-      await api.post('/auth/change-password', {
-        currentPassword,
-        newPassword,
-      });
+      const saved = await getSavedSession();
+
+      if (!saved.accessToken) {
+        throw new Error(
+          'Your login session is missing. Please sign in again.',
+        );
+      }
+
+      // Explicitly attach the saved access token.
+      await api.post(
+        '/auth/change-password',
+        {
+          currentPassword,
+          newPassword,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${saved.accessToken}`,
+          },
+        },
+      );
+
+      // Only clear local session after server confirmation.
+      sessionVersion.current += 1;
 
       await clearSession();
 
@@ -232,6 +334,8 @@ export function AppProvider({
 
   // Revoke the current backend session before clearing local data.
   const logout = useCallback(async () => {
+    sessionVersion.current += 1;
+
     try {
       if (user) {
         await api.post('/auth/logout');
@@ -247,12 +351,15 @@ export function AppProvider({
 
   // Temporary compatibility methods.
   // Visitor screens will be moved to real API operations next.
-  const addVisitor = useCallback((visitor: Visitor) => {
-    setVisitors((current) => [
-      visitor,
-      ...current,
-    ]);
-  }, []);
+  const addVisitor = useCallback(
+    (visitor: Visitor) => {
+      setVisitors((current) => [
+        visitor,
+        ...current,
+      ]);
+    },
+    [],
+  );
 
   const updateVisitor = useCallback(
     (id: string, patch: Partial<Visitor>) => {

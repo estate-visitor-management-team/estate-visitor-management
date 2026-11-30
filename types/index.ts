@@ -127,17 +127,21 @@ export type Visitor = {
   phone: string;
   purpose: string;
   expectedAt: string;
-  additionalInfo?: string;
+  additionalInfo?: string | null;
+
   houseNumber: string;
   residentName: string;
   residentPhone: string;
+
   status: VisitStatus;
-  entryToken: string;
+  entryToken?: string;
   exitToken?: string;
+
   createdAt: string;
-  entryAt?: string;
-  exitAt?: string;
-  entryOfficer?: string;
-  exitOfficer?: string;
+  entryAt?: string | null;
+  exitAt?: string | null;
+
+  entryOfficer?: string | null;
+  exitOfficer?: string | null;
   residentAcknowledged?: boolean;
 };
