@@ -332,7 +332,7 @@ export function AppProvider({
     [],
   );
 
-  // Revoke the current backend session before clearing local data.
+    // Revoke the backend session where possible, then always sign out locally.
   const logout = useCallback(async () => {
     sessionVersion.current += 1;
 
@@ -340,12 +340,17 @@ export function AppProvider({
       if (user) {
         await api.post('/auth/logout');
       }
+    } catch (error) {
+      // Continue local sign-out even if the server cannot be reached.
+      console.warn('Backend logout request failed:', error);
     } finally {
-      await clearSession();
-
-      setUser(null);
-      setMustChangePassword(false);
-      setVisitors([]);
+      try {
+        await clearSession();
+      } finally {
+        setUser(null);
+        setMustChangePassword(false);
+        setVisitors([]);
+      }
     }
   }, [user]);
 

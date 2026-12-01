@@ -1,3 +1,4 @@
+
 import { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { Tabs, router } from 'expo-router';
@@ -88,10 +89,10 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="profile"
         options={{
-          title: 'Profile',
+          title: 'More',
           tabBarIcon: ({ color, size }) => (
             <Ionicons
-              name="person-outline"
+              name="menu-outline"
               color={color}
               size={size}
             />

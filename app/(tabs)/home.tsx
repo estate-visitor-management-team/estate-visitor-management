@@ -892,9 +892,6 @@ export default function Home() {
 
           {[
             'Visitor register',
-            'Reports and analytics',
-            'Audit trail',
-            'Estate settings',
           ].map((item) => (
             <Card key={item}>
               <Text style={{ fontWeight: '800' }}>

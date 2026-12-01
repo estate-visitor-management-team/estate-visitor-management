@@ -44,7 +44,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 export default function ChangePassword() {
-  const { completePasswordChange } = useApp();
+  const { completePasswordChange, mustChangePassword } = useApp();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -104,7 +104,26 @@ export default function ChangePassword() {
       contentContainerStyle={{ paddingBottom: 35 }}
       keyboardShouldPersistTaps="handled"
     >
-      <Title sub="Your administrator provided a temporary password. Create a new password to continue.">
+      {!mustChangePassword && !success ? (
+        <Button
+          title="← Back to Home"
+          onPress={() => {
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)/home');
+            }
+          }}
+        />
+      ) : null}
+
+      <Title
+        sub={
+          mustChangePassword
+            ? 'You must change your temporary password before continuing.'
+            : 'Update your account password using the form below.'
+        }
+      >
         Change password
       </Title>
 
@@ -168,7 +187,7 @@ export default function ChangePassword() {
             label="Current password"
             value={currentPassword}
             onChangeText={setCurrentPassword}
-            placeholder="Temporary password"
+            placeholder="Enter your current password"
             secureTextEntry
             autoCapitalize="none"
           />
