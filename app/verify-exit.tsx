@@ -1,6 +1,7 @@
 
 import { useState } from 'react';
 import { ScrollView, Text } from 'react-native';
+import { router } from 'expo-router';
 
 import { Button, Card, Field, Title, s } from '../components/UI';
 import { api } from '../services/api';
@@ -26,6 +27,19 @@ export default function VerifyExit() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
+  function resetVerification() {
+    setToken('');
+    setVisitor(null);
+    setCalled(false);
+    setCallOutcome('');
+    setError('');
+    setMessage('');
+  }
+
+  function returnToDashboard() {
+    router.replace('/home');
+  }
+
   async function lookup() {
     if (!token.trim()) {
       setError('Enter the visitor exit token.');
@@ -48,7 +62,8 @@ export default function VerifyExit() {
       setVisitor(response.data);
     } catch (err: any) {
       setError(
-        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+          err?.response?.data?.message ||
           err?.message ||
           'Unable to verify this exit token.',
       );
@@ -78,7 +93,10 @@ export default function VerifyExit() {
     setMessage('');
 
     try {
-      await api.post(
+      const response = await api.post<{
+        ok: boolean;
+        status: string;
+      }>(
         `/visitors/gate/${visitor.id}/confirm-exit`,
         {
           residentPhoneCalled: true,
@@ -86,15 +104,22 @@ export default function VerifyExit() {
         },
       );
 
+      if (!response.data.ok || response.data.status !== 'EXITED') {
+        throw new Error('The server did not confirm the visitor exit.');
+      }
+
       setVisitor({
         ...visitor,
         status: 'EXITED',
       });
 
-      setMessage('Visitor exit successfully recorded.');
+      setMessage(
+        'Visitor exit successfully recorded. The resident can now acknowledge the departure.',
+      );
     } catch (err: any) {
       setError(
-        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+          err?.response?.data?.message ||
           err?.message ||
           'Could not confirm visitor exit.',
       );
@@ -104,7 +129,17 @@ export default function VerifyExit() {
   }
 
   return (
-    <ScrollView style={s.page}>
+    <ScrollView
+      style={s.page}
+      contentContainerStyle={{ paddingBottom: 35 }}
+    >
+      <Button
+        title="Back to Security Dashboard"
+        kind="secondary"
+        onPress={returnToDashboard}
+        disabled={loading}
+      />
+
       <Title sub="Verify the one-time exit credential and contact the resident">
         Verify Visitor Exit
       </Title>
@@ -140,9 +175,11 @@ export default function VerifyExit() {
             {visitor.fullName}
           </Text>
 
-          <Text>{visitor.phone} · {visitor.purpose}</Text>
+          <Text style={{ marginTop: 5 }}>
+            {visitor.phone} · {visitor.purpose}
+          </Text>
 
-          <Text>
+          <Text style={{ marginTop: 8 }}>
             Entry time:{' '}
             {visitor.entryAt
               ? new Date(visitor.entryAt).toLocaleString()
@@ -153,11 +190,13 @@ export default function VerifyExit() {
             HOST INFORMATION
           </Text>
 
-          <Text>
+          <Text style={{ marginTop: 5 }}>
             {visitor.residentName} · House {visitor.houseNumber}
           </Text>
 
-          <Text>Resident phone: {visitor.residentPhone}</Text>
+          <Text style={{ marginTop: 5 }}>
+            Resident phone: {visitor.residentPhone}
+          </Text>
 
           <Text style={{ marginTop: 12, fontWeight: '900' }}>
             STATUS: {visitor.status}
@@ -189,9 +228,13 @@ export default function VerifyExit() {
                   />
 
                   <Button
-                    title="CONFIRM VISITOR SIGN-OUT"
+                    title={
+                      loading
+                        ? 'RECORDING EXIT...'
+                        : 'CONFIRM VISITOR SIGN-OUT'
+                    }
                     onPress={confirmExit}
-                    disabled={loading}
+                    disabled={loading || callOutcome.trim().length < 2}
                   />
                 </>
               ) : null}
@@ -200,12 +243,26 @@ export default function VerifyExit() {
 
           {visitor.status === 'EXITED' ||
           visitor.status === 'COMPLETED' ? (
-            <Text style={{ marginTop: 12 }}>
-              This visitor's exit has already been recorded.
+            <Text style={{ color: '#15803D', marginTop: 12 }}>
+              This visitor's exit has already been recorded successfully.
             </Text>
           ) : null}
+
+          <Button
+            title="VERIFY ANOTHER EXIT PASS"
+            kind="secondary"
+            onPress={resetVerification}
+            disabled={loading}
+          />
         </Card>
       ) : null}
+
+      <Button
+        title="Return to Security Dashboard"
+        kind="secondary"
+        onPress={returnToDashboard}
+        disabled={loading}
+      />
     </ScrollView>
   );
 }

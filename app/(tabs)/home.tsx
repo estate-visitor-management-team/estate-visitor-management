@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -121,6 +122,10 @@ export default function Home() {
   const [residentError, setResidentError] = useState('');
   const [exitPass, setExitPass] = useState<ExitPass | null>(null);
 
+  // Prevent multiple acknowledgement requests.
+  const [acknowledgingVisitorId, setAcknowledgingVisitorId] =
+    useState<string | null>(null);
+
   const loadAdminDashboard = useCallback(async () => {
     if (user?.role !== 'admin') return;
 
@@ -186,6 +191,7 @@ export default function Home() {
     }
   }, [user?.role]);
 
+  // Resident requests visitor checkout.
   const requestCheckout = async (visitor: Visitor) => {
     try {
       setResidentError('');
@@ -208,20 +214,59 @@ export default function Home() {
     }
   };
 
+  // Resident acknowledges that security has confirmed departure.
   const acknowledgeDeparture = async (visitor: Visitor) => {
+    // Only EXITED visitors can be acknowledged.
+    // Prevent another acknowledgement while any acknowledgement is running.
+    if (
+      visitor.status !== 'EXITED' ||
+      acknowledgingVisitorId !== null
+    ) {
+      return;
+    }
+
     try {
+      setAcknowledgingVisitorId(visitor.id);
       setResidentError('');
 
-      await api.post(`/visitors/${visitor.id}/acknowledge`);
+      const response = await api.post<{
+        ok: boolean;
+        status: 'COMPLETED';
+      }>(`/visitors/${visitor.id}/acknowledge`);
+
+      if (response.data.status !== 'COMPLETED') {
+        throw new Error(
+          'The server did not confirm visit completion.',
+        );
+      }
+
+      // Update the visitor immediately after server confirmation.
+      setResidentVisitors((current) =>
+        current.map((item) =>
+          item.id === visitor.id
+            ? { ...item, status: 'COMPLETED' }
+            : item,
+        ),
+      );
 
       setExitPass(null);
+
+      // Reload the authoritative status from the database.
       await loadResidentVisitors();
     } catch (error) {
       console.error('Visitor acknowledgement error:', error);
+
+      // Refresh from the database in case the update succeeded
+      // but the response was interrupted.
+      await loadResidentVisitors();
+
       setResidentError(getErrorMessage(error));
+    } finally {
+      setAcknowledgingVisitorId(null);
     }
   };
 
+  // Resident approves or rejects visitor entry.
   const decideVisitor = async (
     visitor: Visitor,
     decision: 'ACCEPTED' | 'REJECTED',
@@ -281,8 +326,9 @@ export default function Home() {
     (visitor) => visitor.status === 'EXPECTED',
   );
 
-  const completed = residentVisitors.filter((visitor) =>
-    ['EXITED', 'COMPLETED'].includes(visitor.status),
+  // A visit is completed only after resident acknowledgement.
+  const completed = residentVisitors.filter(
+    (visitor) => visitor.status === 'COMPLETED',
   );
 
   return (
@@ -298,7 +344,7 @@ export default function Home() {
             : 'Estate Management Dashboard'}
       </Title>
 
-      {/* RESIDENT DASHBOARD - LIVE BACKEND DATA */}
+      {/* RESIDENT DASHBOARD */}
       {user.role === 'resident' ? (
         <>
           <Title sub="Your visitor records and approvals">
@@ -309,7 +355,10 @@ export default function Home() {
             title={residentLoading ? 'Refreshing...' : 'Refresh Visitors'}
             onPress={loadResidentVisitors}
             kind="secondary"
-            disabled={residentLoading}
+            disabled={
+              residentLoading ||
+              acknowledgingVisitorId !== null
+            }
           />
 
           {residentLoading ? (
@@ -329,6 +378,7 @@ export default function Home() {
                 title="Try again"
                 onPress={loadResidentVisitors}
                 kind="secondary"
+                disabled={residentLoading}
               />
             </Card>
           ) : null}
@@ -344,15 +394,19 @@ export default function Home() {
               label="Total visitors"
               value={residentVisitors.length}
             />
+
             <Stat label="Expected" value={expected.length} />
+
             <Stat
               label="Currently visiting"
               value={residentInside.length}
             />
+
             <Stat
               label="Pending approvals"
               value={residentPending.length}
             />
+
             <Stat
               label="Completed visits"
               value={completed.length}
@@ -447,7 +501,8 @@ export default function Home() {
                     visitor.status === 'REJECTED'
                       ? '#B91C1C'
                       : visitor.status === 'APPROVED' ||
-                          visitor.status === 'INSIDE'
+                          visitor.status === 'INSIDE' ||
+                          visitor.status === 'COMPLETED'
                         ? '#15803D'
                         : colors.primary,
                 }}
@@ -464,13 +519,17 @@ export default function Home() {
 
                   <Button
                     title="Approve visitor"
-                    onPress={() => decideVisitor(visitor, 'ACCEPTED')}
+                    onPress={() =>
+                      decideVisitor(visitor, 'ACCEPTED')
+                    }
                   />
 
                   <Button
                     title="Reject visitor"
                     kind="danger"
-                    onPress={() => decideVisitor(visitor, 'REJECTED')}
+                    onPress={() =>
+                      decideVisitor(visitor, 'REJECTED')
+                    }
                   />
                 </>
               ) : null}
@@ -506,19 +565,28 @@ export default function Home() {
                 <>
                   <Text style={{ color: colors.muted, marginTop: 8 }}>
                     Security has confirmed this visitor's departure.
+                    Please acknowledge the departure to complete the visit.
                   </Text>
 
                   <Button
-                    title="Acknowledge departure"
+                    title={
+                      acknowledgingVisitorId === visitor.id
+                        ? 'ACKNOWLEDGING...'
+                        : 'Acknowledge departure'
+                    }
                     kind="secondary"
                     onPress={() => acknowledgeDeparture(visitor)}
+                    disabled={
+                      acknowledgingVisitorId !== null ||
+                      residentLoading
+                    }
                   />
                 </>
               ) : null}
 
               {visitor.status === 'COMPLETED' ? (
-                <Text style={{ color: colors.muted, marginTop: 8 }}>
-                  This visit has been completed.
+                <Text style={{ color: '#15803D', marginTop: 8 }}>
+                  This visit has been completed and acknowledged.
                 </Text>
               ) : null}
 
@@ -532,7 +600,7 @@ export default function Home() {
         </>
       ) : null}
 
-      {/* SECURITY DASHBOARD - LIVE BACKEND DATA */}
+      {/* SECURITY DASHBOARD */}
       {user.role === 'security' ? (
         <>
           <Title sub="Live gate activity from your estate database">
@@ -587,14 +655,17 @@ export default function Home() {
               label="Visitors today"
               value={securityDashboard.visitorsToday}
             />
+
             <Stat
               label="Awaiting approval"
               value={securityDashboard.pendingApprovals}
             />
+
             <Stat
               label="Currently inside"
               value={securityDashboard.currentlyInside}
             />
+
             <Stat
               label="Exit requests"
               value={securityDashboard.exitRequests}
@@ -738,23 +809,29 @@ export default function Home() {
             }}
           >
             <Stat label="Total houses" value={dashboard.houses} />
+
             <Stat label="Residents" value={dashboard.residents} />
+
             <Stat
               label="Security officers"
               value={dashboard.securityOfficers}
             />
+
             <Stat
               label="Visitors today"
               value={dashboard.visitorsToday}
             />
+
             <Stat
               label="Currently inside"
               value={dashboard.currentlyInside}
             />
+
             <Stat
               label="Pending approvals"
               value={dashboard.pendingApprovals}
             />
+
             <Stat
               label="Visitors exited today"
               value={dashboard.visitorsExitedToday}

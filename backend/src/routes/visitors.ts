@@ -41,10 +41,7 @@ async function houseFor(
       ORDER BY rh.is_primary DESC
       LIMIT 1
     `,
-    [
-      residentId,
-      estateId,
-    ],
+    [residentId, estateId],
   );
 
   return q.rows[0];
@@ -104,17 +101,7 @@ r.post('/', allow('RESIDENT'), async (req, res, next) => {
             additional_info,
             status
           )
-          VALUES (
-            $1,
-            $2,
-            $3,
-            $4,
-            $5,
-            $6,
-            $7,
-            $8,
-            'EXPECTED'
-          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'EXPECTED')
           RETURNING id
         `,
         [
@@ -148,12 +135,16 @@ r.post('/', allow('RESIDENT'), async (req, res, next) => {
 
       await c.query('COMMIT');
 
-      await audit(
-        req.auth!.estateId,
-        req.auth!.sub,
-        'VISITOR_PREREGISTERED',
-        q.rows[0].id,
-      );
+      try {
+        await audit(
+          req.auth!.estateId,
+          req.auth!.sub,
+          'VISITOR_PREREGISTERED',
+          q.rows[0].id,
+        );
+      } catch (auditError) {
+        console.error('Visitor registration audit failed:', auditError);
+      }
 
       return res.status(201).json({
         visitorId: q.rows[0].id,
@@ -279,12 +270,16 @@ r.post('/:id/decision', allow('RESIDENT'), async (req, res, next) => {
 
       await c.query('COMMIT');
 
-      await audit(
-        req.auth!.estateId,
-        req.auth!.sub,
-        'ENTRY_' + p.decision,
-        req.params.id,
-      );
+      try {
+        await audit(
+          req.auth!.estateId,
+          req.auth!.sub,
+          'ENTRY_' + p.decision,
+          req.params.id,
+        );
+      } catch (auditError) {
+        console.error('Entry decision audit failed:', auditError);
+      }
 
       return res.json({
         ok: true,
@@ -361,12 +356,16 @@ r.post('/:id/checkout', allow('RESIDENT'), async (req, res, next) => {
 
       await c.query('COMMIT');
 
-      await audit(
-        req.auth!.estateId,
-        req.auth!.sub,
-        'EXIT_REQUESTED',
-        req.params.id,
-      );
+      try {
+        await audit(
+          req.auth!.estateId,
+          req.auth!.sub,
+          'EXIT_REQUESTED',
+          req.params.id,
+        );
+      } catch (auditError) {
+        console.error('Exit request audit failed:', auditError);
+      }
 
       return res.json({
         exitToken: token,
@@ -392,7 +391,12 @@ r.post('/:id/acknowledge', allow('RESIDENT'), async (req, res, next) => {
     const q = await pool.query(
       `
         UPDATE visitors
-        SET resident_acknowledged_at = now()
+        SET
+          status = 'COMPLETED',
+          resident_acknowledged_at = COALESCE(
+            resident_acknowledged_at,
+            now()
+          )
         WHERE id = $1
           AND resident_id = $2
           AND estate_id = $3
@@ -413,15 +417,22 @@ r.post('/:id/acknowledge', allow('RESIDENT'), async (req, res, next) => {
       });
     }
 
-    await audit(
-      req.auth!.estateId,
-      req.auth!.sub,
-      'EXIT_ACKNOWLEDGED',
-      req.params.id,
-    );
+    // The acknowledgement is already saved. An audit failure
+    // must not make the frontend think the database update failed.
+    try {
+      await audit(
+        req.auth!.estateId,
+        req.auth!.sub,
+        'EXIT_ACKNOWLEDGED',
+        req.params.id,
+      );
+    } catch (auditError) {
+      console.error('Exit acknowledgement audit failed:', auditError);
+    }
 
     return res.json({
       ok: true,
+      status: 'COMPLETED',
     });
   } catch (error) {
     return next(error);
@@ -647,15 +658,17 @@ r.post(
       await client.query('COMMIT');
       transactionStarted = false;
 
-      await audit(
-        req.auth!.estateId,
-        req.auth!.sub,
-        'ENTRY_PERMISSION_REQUESTED',
-        req.params.id,
-      );
+      try {
+        await audit(
+          req.auth!.estateId,
+          req.auth!.sub,
+          'ENTRY_PERMISSION_REQUESTED',
+          req.params.id,
+        );
+      } catch (auditError) {
+        console.error('Entry permission audit failed:', auditError);
+      }
 
-      // Notification is sent after the database transaction commits.
-      // A notification failure must not undo the recorded approval request.
       try {
         await notifyUser(
           q.rows[0].resident_id,
@@ -749,12 +762,16 @@ r.post(
       await client.query('COMMIT');
       transactionStarted = false;
 
-      await audit(
-        req.auth!.estateId,
-        req.auth!.sub,
-        'ENTRY_CONFIRMED',
-        req.params.id,
-      );
+      try {
+        await audit(
+          req.auth!.estateId,
+          req.auth!.sub,
+          'ENTRY_CONFIRMED',
+          req.params.id,
+        );
+      } catch (auditError) {
+        console.error('Entry confirmation audit failed:', auditError);
+      }
 
       try {
         await notifyUser(
@@ -929,15 +946,19 @@ r.post(
         await client.query('COMMIT');
         transactionStarted = false;
 
-        await audit(
-          req.auth!.estateId,
-          req.auth!.sub,
-          'EXIT_CONFIRMED',
-          req.params.id,
-          {
-            callOutcome: p.callOutcome,
-          },
-        );
+        try {
+          await audit(
+            req.auth!.estateId,
+            req.auth!.sub,
+            'EXIT_CONFIRMED',
+            req.params.id,
+            {
+              callOutcome: p.callOutcome,
+            },
+          );
+        } catch (auditError) {
+          console.error('Exit confirmation audit failed:', auditError);
+        }
 
         try {
           await notifyUser(
