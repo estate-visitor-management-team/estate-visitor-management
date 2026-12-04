@@ -22,11 +22,19 @@
       "package": "com.example.estatevisitormanagement",
       "permissions": [
         "CAMERA",
-        "POST_NOTIFICATIONS"
+        "POST_NOTIFICATIONS",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "8f57f346-5c1f-4264-a6a5-7137a0b454d3"
+      }
     }
   }
 }

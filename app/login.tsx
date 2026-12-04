@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   ScrollView,
   Text,
   View,
@@ -19,6 +20,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { colors } from '../constants/colors';
 import { UserRole } from '../types';
+
+const estateLogo = require('../assets/estate-access-logo.png');
 
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -121,6 +124,19 @@ export default function Login() {
       }}
       keyboardShouldPersistTaps="handled"
     >
+      <View
+        style={{
+          alignItems: 'center',
+          marginBottom: 18,
+        }}
+      >
+        <Image
+          source={estateLogo}
+          resizeMode="contain"
+          style={{ width: 95, height: 75 }}
+        />
+      </View>
+
       <Title sub="Secure visitor registration, approval and estate access management">
         ESTATE VISITOR MANAGEMENT
       </Title>

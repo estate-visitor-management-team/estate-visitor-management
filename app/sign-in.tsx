@@ -1,9 +1,16 @@
 
-import { ScrollView, Text, View } from 'react-native';
+import {
+  Image,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
 
 import { Button, Card, Title, s } from '../components/UI';
 import { colors } from '../constants/colors';
+
+const estateLogo = require('../assets/estate-access-logo.png');
 
 const accountTypes = [
   {
@@ -33,6 +40,19 @@ export default function SignInSelection() {
         paddingBottom: 40,
       }}
     >
+      <View
+        style={{
+          alignItems: 'center',
+          marginBottom: 18,
+        }}
+      >
+        <Image
+          source={estateLogo}
+          resizeMode="contain"
+          style={{ width: 95, height: 75 }}
+        />
+      </View>
+
       <Title sub="Administrator · Resident · Security Officer">
         Welcome to Your Estate
       </Title>
@@ -85,7 +105,7 @@ export default function SignInSelection() {
 
       <View style={{ marginTop: 10 }}>
         <Button
-          title="Back to Welcome"
+          title="Back to Estate Access"
           kind="secondary"
           onPress={() => router.replace('/')}
         />
